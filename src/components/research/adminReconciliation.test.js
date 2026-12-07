@@ -75,3 +75,10 @@ describe('chọn đợt, ca mổ và duyệt',()=>{
    expect(adminReviewed(data,blocked,{'2|can_nang':'apply'})[0].can_nang).toBe('65');
  });
 });
+
+it('không dùng cùng đợt cho hai dòng Excel hoặc chấp nhận ngày nguồn không hợp lệ',()=>{
+ const two=researchInput('patient_code\tngay_nhap_vien\tcan_nang\nFAKE001\t12/05/2026\t65\nFAKE001\t13/05/2026\t66');
+ expect(compareAdmin(two,p,[e],[],{3:{encounter_id:e.encounter_id}}).every(r=>r.status==='Cần kiểm tra đợt/nguồn')).toBe(true);
+ const one=researchInput('patient_code\tngay_nhap_vien\tngay_ra_vien_emr\nFAKE001\t12/05/2026\t');
+ expect(result(compareAdmin(one,p,[{...e,discharge_date:'31/02/2026'}],[]),'ngay_ra_vien_emr').status).toBe('Cần kiểm tra định dạng');
+});

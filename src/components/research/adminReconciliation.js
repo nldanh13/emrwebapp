@@ -101,19 +101,30 @@ export function compareAdmin(input, patients, encounters, surgeries, choices = {
     if (seen.has(key)) duplicates.add(key);
     seen.add(key);
   }
+  // Một đợt không được dùng làm nguồn cho hai dòng nghiên cứu khác nhau.
+  const pickedByRow=new Map(), used=new Map();
+  for (const [i,row] of input.rows.entries()) {
+    const code=value(row.patient_code), date=isoDay(row.ngay_nhap_vien), choice=choices[i+2]||{};
+    const all=eMap.get(code)||[];
+    const picked=choice.encounter_id?all.filter(e=>value(e.encounter_id)===choice.encounter_id):all.filter(e=>date&&isoDay(e.admission_date)===date);
+    pickedByRow.set(i,picked);
+    if(picked.length===1&&value(picked[0].encounter_id)){
+      const id=value(picked[0].encounter_id);
+      used.set(id,(used.get(id)||0)+1);
+    }
+  }
   const output=[];
   for (const [i,row] of input.rows.entries()) {
     const code=value(row.patient_code), date=isoDay(row.ngay_nhap_vien), key=code+'|'+date;
-    const all=eMap.get(code)||[];
-    const matching=all.filter(e=>date && isoDay(e.admission_date)===date);
     const choice=choices[i+2]||{};
-    const picked=choice.encounter_id?all.filter(e=>value(e.encounter_id)===choice.encounter_id):matching;
+    const picked=pickedByRow.get(i)||[];
     const e=picked.length===1?picked[0]:{};
     const reviewFlag=value(e.needs_manual_review).toLowerCase();
     const issue=!/^[A-Za-z0-9._-]{1,64}$/.test(code)||!date ? 'Khóa Excel không hợp lệ'
       : duplicates.has(key) ? 'Trùng khóa trong Excel'
       : !picked.length ? 'Không tìm thấy đợt đúng ngày vào'
       : picked.length!==1 ? 'Nhiều đợt cùng ngày vào'
+      : (used.get(value(e.encounter_id))||0)>1 ? 'Một đợt được chọn cho nhiều dòng Excel'
       : !value(e.encounter_id)||value(e.encounter_id).startsWith('enc_unresolved_')||!/^(|0|false)$/.test(reviewFlag) ? 'Đợt chưa đủ căn cứ xác minh'
       : '';
     const people=pMap.get(code)||[];
@@ -134,7 +145,7 @@ export function compareAdmin(input, patients, encounters, surgeries, choices = {
         || (usesS&&candidates.length===1&&eligible.length!==1?'Ca PT/TT chưa ghép chắc chắn':'');
       const a=normalize(old), b=normalize(next);
       const status=detail?'Cần kiểm tra đợt/nguồn':!next?'Thiếu nguồn kho':!b?'Cần kiểm tra định dạng':!old?'Thiếu Excel':!a?'Cần kiểm tra định dạng':a===b?'Khớp với kho':'Sai khác';
-      output.push({row:i+2,patient_code:code,admission:date,encounter_id:issue?'':value(e.encounter_id),column:col,label,old,next,source,status,note:detail,surgery_id:usesS?value(s.surgery_id):''});
+      output.push({row:i+2,patient_code:code,admission:date,encounter_id:issue?'':value(e.encounter_id),column:col,label,old,next,source,status,note:detail+(issue==='Đợt chưa đủ căn cứ xác minh'&&reviewFlag?' ('+value(e.needs_manual_review)+')':''),surgery_id:usesS?value(s.surgery_id):''});
     }
   }
   return output;

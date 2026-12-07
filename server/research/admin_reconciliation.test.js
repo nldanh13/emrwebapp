@@ -23,7 +23,8 @@ describe('nguồn đối chiếu giới hạn',()=>{
        writeFileSync(path.join(dir,files[table]),[cols.concat('citizen_id').join(','),row('FAKE001'),row('FAKE002')].join('\n'));
      }
      const data=readAdminSources(dir,validateAdminCodes(['FAKE001']));
-     for(const rows of Object.values(data)){
+     expect(data.source_version).toMatch(/^[a-f0-9]{64}$/);
+     for(const rows of [data.patients,data.encounters,data.surgeries]){
        expect(rows).toHaveLength(1);
        expect(rows[0].patient_code).toBe('FAKE001');
        expect(rows[0]).not.toHaveProperty('citizen_id');
@@ -64,6 +65,9 @@ describe('chọn đợt lấy bổ sung',()=>{
    expect(()=>selectAdminFetchCases(targets,[e],[raw,raw],'fake')).toThrow();
    expect(()=>selectAdminFetchCases(targets,[e],[{...raw,'Mã BN':'OTHER'}],'fake')).toThrow();
    expect(()=>validateAdminFetch({adminTargets:targets,parts:['xn']})).toThrow();
+   expect(()=>validateAdminFetch({adminTargets:[targets[0],{...targets[0],encounter_id:'another'}],parts:['profile']})).toThrow();
+   const stable={...raw,encounter_id:'enc_fake','Mã NC':''};
+   expect(selectAdminFetchCases(targets,[{...e,research_code:''}],[stable],'fake')[0].rows).toEqual([stable]);
    expect(()=>validateAdminFetch({adminTargets:[{...targets[0],encounter_id:'enc_unresolved_fake'}],parts:['profile']})).toThrow();
  });
 });

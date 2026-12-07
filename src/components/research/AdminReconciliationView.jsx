@@ -1,4 +1,4 @@
-import { useMemo,useRef,useState } from 'react';
+import { useEffect,useMemo,useRef,useState } from 'react';
 import * as api from '../../api.js';
 import { C, FS } from '../../tokens.js';
 import { Btn, Spinner } from '../shared.jsx';
@@ -39,6 +39,7 @@ export function AdminReconciliationView({ runId, visible, running=false }) {
  const rows=useMemo(()=>report?compareAdmin(report.input,report.data.patients,report.data.encounters,report.data.surgeries,choices):[],[report,choices]);
  const sourceStale=Boolean(report&&(needsRefresh||report.runId!==runId||running));
  const disabled=busy||sourceStale;
+ useEffect(()=>{if(running&&report)setNeedsRefresh(true);},[running,report]);
  const resetReview=()=>{setChoices({});setDecisions({});setQueued([]);setPage(0);setCaseRow(2);};
  const compare=async()=>{
    if(guard.current||running)return;
@@ -52,7 +53,7 @@ export function AdminReconciliationView({ runId, visible, running=false }) {
      const codes=[...new Set(input.rows.map(r=>str(r.patient_code)).filter(c=>/^[A-Za-z0-9._-]{1,64}$/.test(c)))];
      if (!codes.length) throw new Error('Không có Mã BN hợp lệ.');
      const data=await api.getResearchAdminReconciliation({runId,patientCodes:codes});
-     if (data?.run_id!==runId||!Array.isArray(data.patients)||!Array.isArray(data.encounters)||!Array.isArray(data.surgeries))throw new Error('Kho trả về nguồn không hợp lệ.');
+     if (data?.run_id!==runId||!data.source_version||!Array.isArray(data.patients)||!Array.isArray(data.encounters)||!Array.isArray(data.surgeries))throw new Error('Kho trả về nguồn không hợp lệ.');
      setReport({input,data,runId,at:new Date().toISOString()});resetReview();setNeedsRefresh(false);
    }catch(e){setError(String(e?.message||'Không đối chiếu được.'));if(report)setNeedsRefresh(true);}
    finally{guard.current=false;setBusy(false);}
@@ -77,15 +78,15 @@ export function AdminReconciliationView({ runId, visible, running=false }) {
  const addBatch=()=>{
    const seen=new Set(),next=[];
    for(const n of [...queued,...new Set(rows.filter(issueForFetch).map(r=>r.row))]){
-     const e=getEncounter(n);if(!validEncounter(e)||seen.has(e.encounter_id))continue;
-     seen.add(e.encounter_id);next.push(n);if(next.length===MAX_FETCH)break;
+     const e=getEncounter(n);if(!validEncounter(e)||seen.has(e.patient_code))continue;
+     seen.add(e.patient_code);next.push(n);if(next.length===MAX_FETCH)break;
    }
    setQueued(next);
    if(!next.length)setNotice('Không có đợt đủ khóa để lấy bổ sung. Chọn đợt hoặc quét lại danh sách bằng chức năng Thu thập dữ liệu.');
  };
  const toggleBatch=()=>{
    if(queued.includes(caseRow)){setQueued(prev=>prev.filter(n=>n!==caseRow));return;}
-   if(!validEncounter(selectedEncounter)||queued.length>=MAX_FETCH||queued.some(n=>getEncounter(n)?.encounter_id===selectedEncounter.encounter_id))return;
+   if(!validEncounter(selectedEncounter)||queued.length>=MAX_FETCH||queued.some(n=>getEncounter(n)?.patient_code===selectedEncounter.patient_code))return;
    setQueued(prev=>[...prev,caseRow]);
  };
  const fetchBatch=async()=>{
@@ -109,6 +110,8 @@ export function AdminReconciliationView({ runId, visible, running=false }) {
    try{
      const access=await api.getResearchIdentifiedAccess();
      if(!access?.allowed)throw new Error('Không còn quyền xuất dữ liệu có định danh.');
+     const current=await api.getResearchAdminReconciliation({runId,patientCodes:[...new Set(report.input.rows.map(r=>str(r.patient_code)).filter(c=>/^[A-Za-z0-9._-]{1,64}$/.test(c)))]});
+     if(current?.source_version!==report.data.source_version){setNeedsRefresh(true);throw new Error('Kho đã thay đổi từ lúc đối chiếu. Hãy đối chiếu lại trước khi xuất.');}
      saveBlob('du_lieu_da_ra_soat.xlsx',new Blob([reviewedWorkbook(report.input,rows,decisions,{runId:report.runId,at:report.at})],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
    }catch(e){setError(String(e?.message||'Không xuất được Excel.'));}
    finally{guard.current=false;setBusy(false);}

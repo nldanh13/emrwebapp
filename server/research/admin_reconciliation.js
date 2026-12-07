@@ -2,7 +2,8 @@
 const fs=require('fs');
 const path=require('path');
 const {readCsvFileRows}=require('./csv_reader');
-const {isoDateTime,isoDate,firstNonEmpty}=require('./encounter_context');
+const {isoDateTime,isoDate,buildEncounterId}=require('./encounter_context');
+const {createHash}=require('crypto');
 const {researchHchanhMeta}=require('./research_source');
 const FIELDS={
  patients:['patient_code','birth_date','sex','address'],
@@ -43,17 +44,18 @@ function readAdminSources(dir,codes){
    result[table]=rows;
  }
  if(snapshot(dir)!==start)fail('Kho thay đổi trong lúc đọc. Hãy đối chiếu lại sau khi chuẩn hóa.',409);
- return result;
+ return {...result,source_version:createHash('sha256').update(start).digest('hex')};
 }
 // Chỉ nhận khóa đã chọn; không tự mở rộng ra các đợt khác của cùng Mã BN.
 const ADMIN_PARTS=['profile','discharge','surgery'];
 function validateAdminFetch(body){
  const targets=body?.adminTargets, parts=body?.parts;
  if(!Array.isArray(targets)||!targets.length||targets.length>10||!Array.isArray(parts)||!parts.length||parts.some(p=>!ADMIN_PARTS.includes(p)))fail('Mỗi lô từ 1 đến 10 đợt và chỉ chọn Hồ sơ nền/Ra viện/Phẫu thuật.');
- const keys=new Set();
+ const keys=new Set(), codes=new Set();
  for(const t of targets){
    if(!t||typeof t.patient_code!=='string'||!/^[A-Za-z0-9._-]{1,64}$/.test(t.patient_code)||typeof t.encounter_id!=='string'||!t.encounter_id||t.encounter_id.length>200||t.encounter_id.startsWith('enc_unresolved_')||keys.has(t.encounter_id))fail('Danh sách đợt không hợp lệ hoặc trùng. Hãy chọn lại đợt.');
-   keys.add(t.encounter_id);
+   if(codes.has(t.patient_code))fail('Mỗi lô chỉ chọn một đợt của mỗi Mã BN. Lấy từng đợt riêng để tránh nhầm phiên.');
+   keys.add(t.encounter_id);codes.add(t.patient_code);
  }
  return {targets,parts:[...new Set(parts)],codes:[...new Set(targets.map(t=>t.patient_code))]};
 }
@@ -63,11 +65,12 @@ function selectAdminFetchCases(targets,encounters,sourceRows,runId){
    const found=encounters.filter(e=>e.patient_code===t.patient_code&&e.encounter_id===t.encounter_id);
    if(found.length!==1)fail('Đợt đã chọn không còn duy nhất trong kho. Hãy đối chiếu lại.',409);
    const e=found[0], stamp=isoDateTime(e.admission_date)||isoDate(e.admission_date);
-   if(!stamp||!e.research_code)fail('Đợt thiếu thời điểm vào hoặc Mã NC. Hãy quét lại danh sách.',409);
+   if(!stamp)fail('Đợt thiếu thời điểm vào. Hãy quét lại danh sách.',409);
    const matches=sourceRows.filter(r=>{
      const m=researchHchanhMeta(r,runId);
-     return m.ma_bn===t.patient_code&&m.research_code===e.research_code
-       &&(isoDateTime(m.admission_raw)||isoDate(m.admission_raw))===stamp;
+     const identity=m.source_key===e.encounter_id||buildEncounterId(r,runId)===e.encounter_id
+       ||(Boolean(e.research_code)&&m.research_code===e.research_code);
+     return identity&&m.ma_bn===t.patient_code&&(isoDateTime(m.admission_raw)||isoDate(m.admission_raw))===stamp;
    });
    if(matches.length!==1)fail('Không xác định duy nhất dòng nguồn của đợt. Hãy quét hoặc xác minh thủ công.',409);
    const key=researchHchanhMeta(matches[0],runId).source_key;
