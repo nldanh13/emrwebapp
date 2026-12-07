@@ -133,7 +133,7 @@ export function compareAdmin(input, patients, encounters, surgeries, choices = {
         || (usesS&&!choice.surgery_id&&candidates.length>1?'Có nhiều PT/TT, cần xác định ca mổ chính':'')
         || (usesS&&candidates.length===1&&eligible.length!==1?'Ca PT/TT chưa ghép chắc chắn':'');
       const a=normalize(old), b=normalize(next);
-      const status=detail?'Cần kiểm tra đợt/nguồn':!next?'Thiếu nguồn kho':!old?'Thiếu Excel':!a||!b?'Cần kiểm tra định dạng':a===b?'Khớp với kho':'Sai khác';
+      const status=detail?'Cần kiểm tra đợt/nguồn':!next?'Thiếu nguồn kho':!b?'Cần kiểm tra định dạng':!old?'Thiếu Excel':!a?'Cần kiểm tra định dạng':a===b?'Khớp với kho':'Sai khác';
       output.push({row:i+2,patient_code:code,admission:date,encounter_id:issue?'':value(e.encounter_id),column:col,label,old,next,source,status,note:detail,surgery_id:usesS?value(s.surgery_id):''});
     }
   }

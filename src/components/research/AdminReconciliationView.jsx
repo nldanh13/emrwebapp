@@ -1,72 +1,188 @@
-import { useState } from 'react';
+import { useMemo,useRef,useState } from 'react';
 import * as api from '../../api.js';
 import { C, FS } from '../../tokens.js';
 import { Btn, Spinner } from '../shared.jsx';
 import { inp } from './researchUi.jsx';
 import { saveBlob } from './researchFormat.js';
 import { useUnsavedChangesGuard } from '../../hooks/useTabActivity.js';
-import { researchInput, compareAdmin, reportCsv, unsupported } from './adminReconciliation.js';
+import { researchInput, compareAdmin, reportCsv, unsupported, isoDay, decisionKey, canApplyAdmin } from './adminReconciliation.js';
+import { reviewedWorkbook } from './adminReconciliationWorkbook.js';
 
-export function AdminReconciliationView({ runId, visible }) {
-  const [raw,setRaw]=useState('');
-  const [report,setReport]=useState(null);
-  const [error,setError]=useState('');
-  const [busy,setBusy]=useState(false);
-  const [onlyIssues,setOnlyIssues]=useState(true);
-  const [page,setPage]=useState(0);
-  useUnsavedChangesGuard(Boolean(raw || report));
-  const compare=async()=>{
-    setError('');setReport(null);setBusy(true);setPage(0);
-    try {
-      if (!runId) throw new Error('Kho chưa có đợt dữ liệu. Hãy quét và chuẩn hóa trước.');
-      const input=researchInput(raw);
-      const access=await api.getResearchIdentifiedAccess();
-      if (!access?.allowed) throw new Error('Cần quyền supervisor/admin và bật quyền xuất có định danh đã được bệnh viện phê duyệt.');
-      const codes=[...new Set(input.rows.map(r=>String(r.patient_code||'').trim()).filter(c=>/^[A-Za-z0-9._-]{1,64}$/.test(c)))];
-      if (!codes.length) throw new Error('Không có Mã BN hợp lệ.');
-      const data=await api.getResearchAdminReconciliation({runId,patientCodes:codes});
-      if (data?.run_id!==runId || !Array.isArray(data.patients) || !Array.isArray(data.encounters) || !Array.isArray(data.surgeries))
-        throw new Error('Kho trả về nguồn không hợp lệ. Không tạo kết quả.');
-      const rows=compareAdmin(input,data.patients,data.encounters,data.surgeries);
-      setReport({rows,runId,caseCount:input.rows.length,unsupported:unsupported.filter(k=>input.columns.includes(k))});
-    } catch(e) { setError(String(e?.message||'Không đối chiếu được.')); }
-    finally {setBusy(false);}
-  };
-  const clear=()=>{setRaw('');setReport(null);setError('');setPage(0);};
-  const rows=report?.rows||[];
-  const shown=onlyIssues?rows.filter(r=>r.status!=='Khớp với kho'):rows;
-  const count=rows.filter(r=>r.status==='Khớp với kho').length;
-  return <div hidden={!visible} style={{padding:12,color:C.text}}>
-    <h2 style={{fontSize:FS.lg,margin:'0 0 8px'}}>Đối chiếu dữ liệu hành chánh</h2>
-    <p style={{color:C.text2}}>Chỉ so với bản dữ liệu đã chuẩn hóa trong kho, không xác nhận EMR trực tiếp. Không thay đổi bệnh án hay Excel gốc. Tối đa 200 dòng, ghép theo Mã BN và ngày vào viện.</p>
-    <label style={{display:'block',fontWeight:600}}>Sao chép bảng từ Excel (gồm tiêu đề patient_code, ngay_nhap_vien)
-      <textarea aria-label="Dữ liệu Excel cần đối chiếu" value={raw} disabled={busy} onChange={e=>{setRaw(e.target.value);setReport(null);setError('');setPage(0);}}
-        rows={5} style={{...inp,display:'block',width:'100%',boxSizing:'border-box',resize:'vertical',marginTop:6}} />
-    </label>
-    <p style={{fontSize:FS.xs,color:C.text2}}>Chỉ thực hiện trên máy được phép xử lý bệnh án. Khi bấm đối chiếu, chỉ gửi danh sách Mã BN để đọc các trường cần thiết của run đã chuẩn hóa theo quyền hiện có; không gửi nội dung khảo sát hay toàn bộ Excel. Dữ liệu tạm ở RAM, không lưu localStorage.</p>
-    <div style={{display:'flex',gap:8,flexWrap:'wrap',alignItems:'center'}}>
-      <Btn variant="solidPrimary" disabled={busy||!raw.trim()||!runId} onClick={compare} style={{minHeight:40}}>{busy?<><Spinner size={12}/> Đang đọc kho</>:'Đối chiếu với kho'}</Btn>
-      <Btn disabled={busy} onClick={clear} style={{minHeight:40}}>Xóa dữ liệu tạm</Btn>
-      {report&&<Btn disabled={busy} style={{minHeight:40}} onClick={()=>saveBlob('doi_chieu_hanh_chanh.csv',new Blob([reportCsv(rows,report.runId)],{type:'text/csv;charset=utf-8'}))}>Xuất báo cáo CSV</Btn>}
-    </div>
-    {error&&<p role="alert" style={{color:C.red}}>{error}</p>}
-    {report&&<>
-      <p role="status"><b>{report.caseCount} dòng · {count}/{rows.length} ô khớp với kho · {rows.length-count} ô cần xem</b> · Run {report.runId}</p>
-      {report.runId!==runId&&<p role="alert" style={{color:C.amber}}>Run hiện tại đã đổi; kết quả này thuộc run cũ. Đối chiếu lại nếu cần.</p>}
-      {!!report.unsupported.length&&<p style={{color:C.text2}}>Chưa đối chiếu tự động: {report.unsupported.join(', ')}. Các biến khảo sát cũng giữ nguyên.</p>}
-      <label><input type="checkbox" checked={onlyIssues} onChange={e=>{setOnlyIssues(e.target.checked);setPage(0);}}/> Chỉ hiện ô cần kiểm tra</label>
-      <div style={{overflowX:'auto',marginTop:8}}>
-        <table style={{borderCollapse:'collapse',width:'100%',fontSize:FS.sm}}>
-          <thead><tr>{['Dòng','Mã BN','Biến','Excel','Kho','Kết quả / lý do'].map(h=><th key={h} style={{textAlign:'left',padding:8,borderBottom:'1px solid '+C.border2}}>{h}</th>)}</tr></thead>
-          <tbody>{shown.slice(page*50,page*50+50).map(r=><tr key={r.row+'|'+r.column}>{[r.row,r.patient_code,r.label,r.old,r.next,r.status+(r.note?' — '+r.note:'')].map((v,i)=><td key={i} style={{padding:8,verticalAlign:'top',borderBottom:'1px solid '+C.border2,overflowWrap:'anywhere',minWidth:i===3||i===4?100:undefined}}>{v||'—'}</td>)}</tr>)}</tbody>
-        </table>
-      </div>
-      <div style={{display:'flex',gap:8,alignItems:'center',marginTop:8}}>
-        <Btn disabled={page===0} onClick={()=>setPage(p=>p-1)}>Trước</Btn>
-        <span>{shown.length? page*50+1:0}–{Math.min((page+1)*50,shown.length)} / {shown.length}</span>
-        <Btn disabled={(page+1)*50>=shown.length} onClick={()=>setPage(p=>p+1)}>Sau</Btn>
-      </div>
-      <p style={{fontSize:FS.xs,color:C.text2}}>Báo cáo CSV chứa Mã BN; chỉ lưu trong phạm vi được phép. Sai khác là đề nghị rà soát, không tự sửa hay coi là lỗi bệnh án. Nếu thiếu nguồn, kiểm tra lại đợt, dùng Tra cứu người bệnh để lấy bổ sung rồi chuẩn hóa và đối chiếu lại.</p>
-    </>}
-  </div>;
+const MAX_FETCH=10;
+const PARTS=[['profile','Hồ sơ nền'],['discharge','Ra viện'],['surgery','Phẫu thuật']];
+const str=v=>String(v??'').trim();
+const day=v=>{const d=isoDay(v);return d?d.split('-').reverse().join('/'):str(v);};
+const validEncounter=e=>e?.encounter_id&&!e.encounter_id.startsWith('enc_unresolved_');
+const eligibleSurgery=s=>s?.surgery_id&&s.encounter_match_status==='matched'&&/^(1|true)$/.test(str(s.is_within_encounter).toLowerCase());
+const issueForFetch=r=>r.status==='Thiếu nguồn kho'||(r.status==='Cần kiểm tra đợt/nguồn'&&!r.note.includes('nhiều PT/TT'));
+function defaultEncounter(row,encounters){
+ const list=encounters.filter(e=>e.patient_code===str(row.patient_code)&&isoDay(row.ngay_nhap_vien)&&isoDay(e.admission_date)===isoDay(row.ngay_nhap_vien));
+ return list.length===1?list[0]:null;
+}
+export function AdminReconciliationView({ runId, visible, running=false }) {
+ const [raw,setRaw]=useState('');
+ const [report,setReport]=useState(null);
+ const [choices,setChoices]=useState({});
+ const [decisions,setDecisions]=useState({});
+ const [queued,setQueued]=useState([]);
+ const [parts,setParts]=useState(PARTS.map(p=>p[0]));
+ const [caseRow,setCaseRow]=useState(2);
+ const [error,setError]=useState('');
+ const [notice,setNotice]=useState('');
+ const [busy,setBusy]=useState(false);
+ const [needsRefresh,setNeedsRefresh]=useState(false);
+ const [onlyIssues,setOnlyIssues]=useState(true);
+ const [caseOnly,setCaseOnly]=useState(false);
+ const [page,setPage]=useState(0);
+ const guard=useRef(false);
+ useUnsavedChangesGuard(Boolean(raw || report));
+ const rows=useMemo(()=>report?compareAdmin(report.input,report.data.patients,report.data.encounters,report.data.surgeries,choices):[],[report,choices]);
+ const sourceStale=Boolean(report&&(needsRefresh||report.runId!==runId||running));
+ const disabled=busy||sourceStale;
+ const resetReview=()=>{setChoices({});setDecisions({});setQueued([]);setPage(0);setCaseRow(2);};
+ const compare=async()=>{
+   if(guard.current||running)return;
+   if(report&&Object.keys(decisions).length&&!window.confirm('Đối chiếu lại sẽ bỏ các quyết định duyệt trước. Tiếp tục?'))return;
+   guard.current=true;setBusy(true);setError('');setNotice('');
+   try {
+     if (!runId) throw new Error('Kho chưa có đợt dữ liệu. Hãy quét và chuẩn hóa trước.');
+     const input=researchInput(raw);
+     const access=await api.getResearchIdentifiedAccess();
+     if (!access?.allowed) throw new Error('Cần quyền supervisor/admin và quyền xuất có định danh đã được bệnh viện phê duyệt.');
+     const codes=[...new Set(input.rows.map(r=>str(r.patient_code)).filter(c=>/^[A-Za-z0-9._-]{1,64}$/.test(c)))];
+     if (!codes.length) throw new Error('Không có Mã BN hợp lệ.');
+     const data=await api.getResearchAdminReconciliation({runId,patientCodes:codes});
+     if (data?.run_id!==runId||!Array.isArray(data.patients)||!Array.isArray(data.encounters)||!Array.isArray(data.surgeries))throw new Error('Kho trả về nguồn không hợp lệ.');
+     setReport({input,data,runId,at:new Date().toISOString()});resetReview();setNeedsRefresh(false);
+   }catch(e){setError(String(e?.message||'Không đối chiếu được.'));if(report)setNeedsRefresh(true);}
+   finally{guard.current=false;setBusy(false);}
+ };
+ const clear=()=>{if(report&&Object.keys(decisions).length&&!window.confirm('Xóa dữ liệu tạm và các quyết định duyệt?'))return;setRaw('');setReport(null);resetReview();setError('');setNotice('');setNeedsRefresh(false);};
+ const inputRow=report?.input.rows[caseRow-2];
+ const samePatient=inputRow?(report?.data.encounters||[]).filter(e=>e.patient_code===str(inputRow.patient_code)):[];
+ const getEncounter=(n)=>{
+   const r=report?.input.rows[n-2];if(!r)return null;
+   const choicesForCode=report.data.encounters.filter(e=>e.patient_code===str(r.patient_code));
+   const id=choices[n]?.encounter_id;
+   if(id){const found=choicesForCode.filter(e=>e.encounter_id===id);return found.length===1?found[0]:null;}
+   return defaultEncounter(r,choicesForCode);
+ };
+ const selectedEncounter=getEncounter(caseRow);
+ const surgeryList=(report?.data.surgeries||[]).filter(s=>selectedEncounter&&s.encounter_id===selectedEncounter.encounter_id&&s.patient_code===str(inputRow?.patient_code)&&eligibleSurgery(s));
+ const changeChoice=(patch)=>{
+   setChoices(prev=>({...prev,[caseRow]:{...prev[caseRow],...patch}}));
+   setDecisions(prev=>Object.fromEntries(Object.entries(prev).filter(([k])=>!k.startsWith(caseRow+'|'))));
+   setQueued(prev=>prev.filter(n=>n!==caseRow));setPage(0);
+ };
+ const addBatch=()=>{
+   const seen=new Set(),next=[];
+   for(const n of [...queued,...new Set(rows.filter(issueForFetch).map(r=>r.row))]){
+     const e=getEncounter(n);if(!validEncounter(e)||seen.has(e.encounter_id))continue;
+     seen.add(e.encounter_id);next.push(n);if(next.length===MAX_FETCH)break;
+   }
+   setQueued(next);
+   if(!next.length)setNotice('Không có đợt đủ khóa để lấy bổ sung. Chọn đợt hoặc quét lại danh sách bằng chức năng Thu thập dữ liệu.');
+ };
+ const toggleBatch=()=>{
+   if(queued.includes(caseRow)){setQueued(prev=>prev.filter(n=>n!==caseRow));return;}
+   if(!validEncounter(selectedEncounter)||queued.length>=MAX_FETCH||queued.some(n=>getEncounter(n)?.encounter_id===selectedEncounter.encounter_id))return;
+   setQueued(prev=>[...prev,caseRow]);
+ };
+ const fetchBatch=async()=>{
+   if(guard.current||disabled||!queued.length||!parts.length)return;
+   const targets=queued.map(n=>({patient_code:str(report.input.rows[n-2].patient_code),encounter_id:getEncounter(n)?.encounter_id||''}));
+   if(!window.confirm('Lấy lại '+targets.length+' đợt từ EMR ('+PARTS.filter(p=>parts.includes(p[0])).map(p=>p[1]).join(', ')+')? Kho sẽ được cập nhật và chuẩn hóa theo luồng hiện có; không sửa EMR.'))return;
+   guard.current=true;setBusy(true);setError('');setNotice('');setNeedsRefresh(true);
+   try{
+     const access=await api.getResearchIdentifiedAccess();
+     if(!access?.allowed)throw new Error('Không còn quyền truy cập định danh.');
+     const r=await api.collectResearchAdminReconciliation({runId,adminTargets:targets,parts});
+     if(r?.status!=='accepted'||r.run_id!==runId)throw new Error('Chưa xác nhận máy chủ nhận lô. Kiểm tra trạng thái tác vụ trước khi gửi lại.');
+     setNotice(r.message+' Chờ Thu thập và Chuẩn hóa kết thúc, rồi bấm Đối chiếu lại. Không tự gửi lại.');
+     setQueued([]);
+   }catch(e){setError(String(e?.message||'Không rõ kết quả nhận lô. Kiểm tra tác vụ trên máy chủ trước khi thử lại.'));}
+   finally{guard.current=false;setBusy(false);}
+ };
+ const exportXlsx=async()=>{
+   if(disabled||!report||guard.current)return;
+   guard.current=true;setBusy(true);setError('');
+   try{
+     const access=await api.getResearchIdentifiedAccess();
+     if(!access?.allowed)throw new Error('Không còn quyền xuất dữ liệu có định danh.');
+     saveBlob('du_lieu_da_ra_soat.xlsx',new Blob([reviewedWorkbook(report.input,rows,decisions,{runId:report.runId,at:report.at})],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
+   }catch(e){setError(String(e?.message||'Không xuất được Excel.'));}
+   finally{guard.current=false;setBusy(false);}
+ };
+ const shown=rows.filter(r=>(!onlyIssues||r.status!=='Khớp với kho')&&(!caseOnly||r.row===caseRow));
+ const count=rows.filter(r=>r.status==='Khớp với kho').length;
+ const applied=rows.filter(r=>canApplyAdmin(r)&&decisions[decisionKey(r)]==='apply').length;
+ const reviewed=rows.filter(r=>Boolean(decisions[decisionKey(r)])).length;
+ const unsupportedCols=report?unsupported.filter(k=>report.input.columns.includes(k)):[];
+ return <div hidden={!visible} style={{padding:12,color:C.text}}>
+   <h2 style={{fontSize:FS.lg,margin:'0 0 8px'}}>Đối chiếu dữ liệu hành chánh</h2>
+   <p>So với bản dữ liệu đã chuẩn hóa trong kho. Lấy bổ sung theo đợt được chọn, không sửa EMR hoặc Excel gốc. Tối đa 200 dòng.</p>
+   <label style={{display:'block',fontWeight:600}}>Dán bảng Excel (gồm tiêu đề patient_code, ngay_nhap_vien)
+     <textarea aria-label="Dữ liệu Excel cần đối chiếu" value={raw} disabled={busy||Boolean(report)} onChange={e=>{setRaw(e.target.value);setError('');}} rows={5} style={{...inp,display:'block',width:'100%',boxSizing:'border-box',minHeight:100,resize:'vertical',marginTop:6}}/>
+   </label>
+   <p style={{fontSize:FS.xs,color:C.text2}}>Chỉ gửi Mã BN và khóa đợt khi cần đọc dữ liệu. Bảng nghiên cứu và quyết định duyệt nằm trong RAM; không tải lên server hoặc lưu localStorage. Để thay bảng, xóa dữ liệu tạm trước.</p>
+   <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+     <Btn variant="primary" disabled={busy||running||!raw.trim()||!runId} onClick={compare} style={{minHeight:40}}>{busy?<><Spinner size={12}/> Đang xử lý</>:report?'Đối chiếu lại':'Đối chiếu với kho'}</Btn>
+     <Btn disabled={busy} onClick={clear} style={{minHeight:40}}>Xóa dữ liệu tạm</Btn>
+     {report&&<Btn disabled={disabled} onClick={()=>saveBlob('doi_chieu_hanh_chanh.csv',new Blob([reportCsv(rows,report.runId)],{type:'text/csv;charset=utf-8'}))}>Xuất báo cáo CSV</Btn>}
+     {report&&<Btn variant="primary" disabled={disabled} onClick={exportXlsx} style={{minHeight:40}}>Xuất Excel bản rà soát</Btn>}
+   </div>
+   {error&&<p role="alert" style={{color:C.red}}>{error}</p>}
+   {notice&&<p role="status">{notice}</p>}
+   {running&&<p role="status">Kho đang thu thập hoặc chuẩn hóa. Theo dõi tác vụ ở thanh trạng thái; không gửi lô mới.</p>}
+   {report&&<>
+     <p role="status"><b>{report.input.rows.length} dòng · {count}/{rows.length} ô khớp · {reviewed} ô đã duyệt · {applied} ô sẽ thay giá trị</b> · Run {report.runId}</p>
+     {sourceStale&&<p role="alert" style={{color:C.amber}}>Nguồn có thể đã thay đổi. Sau khi tác vụ kết thúc, đối chiếu lại trước khi duyệt hoặc xuất.</p>}
+     <section style={{background:C.surface,border:'1px solid '+C.border2,borderRadius:8,padding:12,marginBottom:12}}>
+       <h3 style={{fontSize:FS.md,margin:'0 0 8px'}}>1. Chọn đợt và ca phẫu thuật</h3>
+       <label style={{display:'block'}}>Dòng Excel <select aria-label="Chọn dòng Excel" style={{...inp,maxWidth:'100%'}} value={caseRow} disabled={busy} onChange={ev=>{setCaseRow(Number(ev.target.value));setPage(0);}}>
+         {report.input.rows.map((r,i)=><option key={i} value={i+2}>Dòng {i+2} · {str(r.patient_code)} · {day(r.ngay_nhap_vien)}</option>)}
+       </select></label>
+       <label style={{display:'block',marginTop:8}}>Đợt điều trị cùng Mã BN <select aria-label="Chọn đợt điều trị" value={choices[caseRow]?.encounter_id||''} disabled={disabled} onChange={ev=>changeChoice({encounter_id:ev.target.value,surgery_id:''})} style={{...inp,maxWidth:'100%'}}>
+         <option value="">Tự ghép nếu duy nhất đúng ngày vào Excel</option>
+         {samePatient.filter(validEncounter).map((e,i)=><option key={e.encounter_id+'|'+i} value={e.encounter_id}>{day(e.admission_date)} → {day(e.discharge_date)||'chưa có ngày ra'} · {e.research_code||'chưa có Mã NC'} {e.needs_manual_review?'· cần kiểm tra':''}</option>)}
+       </select></label>
+       <p style={{fontSize:FS.xs,margin:'6px 0'}}> {selectedEncounter?'Đợt đang chọn: '+day(selectedEncounter.admission_date)+' → '+(day(selectedEncounter.discharge_date)||'chưa có ngày ra')+(selectedEncounter.needs_manual_review?' · Kho còn cờ cần kiểm tra; chỉ có thể lấy bổ sung, chưa duyệt giá trị.':''):'Không xác định được đợt. Nếu không có ứng viên, cần quét danh sách trước.'}</p>
+       <label style={{display:'block'}}>Ca PT/TT trong đợt <select aria-label="Chọn ca phẫu thuật" value={choices[caseRow]?.surgery_id||''} disabled={disabled} onChange={ev=>changeChoice({surgery_id:ev.target.value})} style={{...inp,maxWidth:'100%'}}>
+         <option value="">Chỉ tự ghép nếu có đúng một ca hợp lệ</option>
+         {surgeryList.map((s,i)=><option key={s.surgery_id+'|'+i} value={s.surgery_id}>{day(s.surgery_datetime||s.surgery_date)} · {s.surgery_name||s.surgery_method||'PT/TT'} · {s.anesthesia_method||'chưa có vô cảm'}</option>)}
+       </select></label>
+       <p style={{fontSize:FS.xs}}>Chọn bằng chứng từ đợt/ca đúng, không chọn theo tên người bệnh hoặc đoán từ ngày mổ Excel. Ca chưa ghép chắc chắn không được chọn.</p>
+       <h3 style={{fontSize:FS.md,margin:'12px 0 8px'}}>2. Lấy bổ sung từ EMR</h3>
+       <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+         <Btn disabled={disabled||!validEncounter(selectedEncounter)||(!queued.includes(caseRow)&&queued.length>=MAX_FETCH)} onClick={toggleBatch}>{queued.includes(caseRow)?'Bỏ đợt khỏi lô':'Thêm đợt đang chọn'}</Btn>
+         <Btn disabled={disabled} onClick={addBatch}>Chuẩn bị tối đa 10 đợt còn thiếu</Btn>
+         <Btn disabled={disabled||!queued.length} onClick={()=>setQueued([])}>Xóa lô</Btn>
+       </div>
+       <p><b>Lô đã chọn: {queued.length}/{MAX_FETCH} đợt</b></p>
+       {queued.length>0&&<ul style={{margin:'4px 0',paddingLeft:22}}>{queued.map(n=><li key={n}>Dòng {n} · {str(report.input.rows[n-2].patient_code)} · {day(getEncounter(n)?.admission_date)} <button type="button" aria-label={'Bỏ dòng '+n+' khỏi lô'} disabled={disabled} onClick={()=>setQueued(old=>old.filter(x=>x!==n))}>Bỏ</button></li>)}</ul>}
+       <div style={{display:'flex',gap:12,flexWrap:'wrap',margin:'8px 0'}}>{PARTS.map(([key,label])=><label key={key}><input type="checkbox" checked={parts.includes(key)} disabled={disabled} onChange={ev=>setParts(old=>ev.target.checked?[...old,key]:old.filter(p=>p!==key))}/> {label}</label>)}</div>
+       <Btn variant="primary" disabled={disabled||!queued.length||!parts.length} onClick={fetchBatch} style={{minHeight:40}}>Lấy bổ sung lô đã chọn</Btn>
+       <p style={{fontSize:FS.xs,color:C.text2}}>Chỉ đọc ba nhóm đã chọn, qua hàng đợi chung. Nếu dòng nguồn không khớp duy nhất, máy chủ từ chối cả lô. Lô nhận thành công không có nghĩa tất cả dữ liệu đã được lấy. Đối chiếu lại sau khi chuẩn hóa kết thúc.</p>
+     </section>
+     <h3 style={{fontSize:FS.md}}>3. Duyệt từng ô và xuất Excel</h3>
+     {!!unsupportedCols.length&&<p style={{fontSize:FS.xs}}>Chưa đối chiếu tự động: {unsupportedCols.join(', ')}. Các biến khảo sát giữ nguyên. Nếu thay giới tính chữ, cần kiểm tra lại mã giới tính; thời gian nằm viện phải thống nhất quy ước nghiên cứu.</p>}
+     <label><input type="checkbox" checked={onlyIssues} onChange={ev=>{setOnlyIssues(ev.target.checked);setPage(0);}}/> Chỉ hiện ô cần kiểm tra</label>{' '}
+     <label><input type="checkbox" checked={caseOnly} onChange={ev=>{setCaseOnly(ev.target.checked);setPage(0);}}/> Chỉ dòng đang chọn</label>
+     <div style={{overflowX:'auto',marginTop:8}}>
+       <table style={{borderCollapse:'collapse',width:'100%',fontSize:FS.sm}}>
+         <thead><tr>{['Dòng','Mã BN','Biến','Excel','Kho','Kết quả / lý do','Duyệt'].map(h=><th key={h} style={{textAlign:'left',padding:8,borderBottom:'1px solid '+C.border2}}>{h}</th>)}</tr></thead>
+         <tbody>{shown.slice(page*50,page*50+50).map(r=><tr key={decisionKey(r)}>
+           {[r.row,r.patient_code,r.label,r.old,r.next,r.status+(r.note?' — '+r.note:'')].map((v,i)=><td key={i} style={{padding:8,verticalAlign:'top',borderBottom:'1px solid '+C.border2,overflowWrap:'anywhere',minWidth:i===3||i===4?100:undefined}}>{v||'—'}</td>)}
+           <td style={{padding:8,borderBottom:'1px solid '+C.border2}}><select aria-label={'Duyệt dòng '+r.row+' '+r.column} disabled={disabled} value={decisions[decisionKey(r)]||''} onChange={ev=>{const v=ev.target.value;setDecisions(old=>{const n={...old};if(v)n[decisionKey(r)]=v;else delete n[decisionKey(r)];return n;});}}>
+             <option value="">Chưa duyệt</option><option value="keep">Giữ Excel</option>{canApplyAdmin(r)&&<option value="apply">Dùng giá trị kho</option>}
+           </select></td>
+         </tr>)}</tbody>
+       </table>
+     </div>
+     <div style={{display:'flex',gap:8,alignItems:'center',marginTop:8}}>
+       <Btn disabled={page===0} onClick={()=>setPage(p=>p-1)}>Trước</Btn><span>{shown.length?page*50+1:0}–{Math.min((page+1)*50,shown.length)} / {shown.length}</span><Btn disabled={(page+1)*50>=shown.length} onClick={()=>setPage(p=>p+1)}>Sau</Btn>
+     </div>
+     <p style={{fontSize:FS.xs,color:C.text2}}>Excel mới chứa toàn bộ cột và giá trị đã dán, dữ liệu gốc, bản rà soát, nhật ký. Ô chưa duyệt giữ nguyên và ghi trạng thái; không phải toàn bộ đã xác nhận. Không sao chép công thức, kiểu ô hay các sheet khác của file gốc. Chỉ lưu ở nơi được phép.</p>
+   </>}
+ </div>;
 }
