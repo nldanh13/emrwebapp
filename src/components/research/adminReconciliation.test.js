@@ -11,6 +11,19 @@ describe('đối chiếu hành chánh',()=>{
    expect(()=>readGrid('a,a\n1,2',',')).toThrow();
    expect(()=>readGrid('a,b\n"x',',')).toThrow();
  });
+ it('dán Excel TSV có mảng JSON và dấu ngoặc kép nguyên văn không làm lệch cột/đợt',()=>{
+   const data=researchInput('patient_code\tngay_nhap_vien\tnguyen_nhan\tcan_nang\tngay_pt_thuc\r\nFAKE001\t12/05/2026\t["Mục A","Mục B"]\t65\t14/05/2026\r\nFAKE002\t13/05/2026\tGhi chú "mẫu giả"\t70\t15/05/2026');
+   expect(data.rows).toEqual([
+     {patient_code:'FAKE001',ngay_nhap_vien:'12/05/2026',nguyen_nhan:'["Mục A","Mục B"]',can_nang:'65',ngay_pt_thuc:'14/05/2026'},
+     {patient_code:'FAKE002',ngay_nhap_vien:'13/05/2026',nguyen_nhan:'Ghi chú "mẫu giả"',can_nang:'70',ngay_pt_thuc:'15/05/2026'},
+   ]);
+   expect(result(compareAdmin(data,p,[e],[s]),'can_nang').status).toBe('Sai khác');
+ });
+ it('vẫn đọc ô TSV bao ngoặc có tab, xuống dòng và dấu kép escape; CSV lỗi vẫn bị từ chối',()=>{
+   expect(readGrid('a\tb\tc\n1\t"một\t""hai""\nba"\t3').rows[0]).toEqual({a:'1',b:'một\t"hai"\nba',c:'3'});
+   expect(()=>readGrid('a,b\nx"y,2',',')).toThrow();
+   expect(()=>readGrid('a\tb\n"x\t2')).toThrow();
+ });
  it('ngày hợp lệ, không tự sửa ngày sai',()=>{
    expect(isoDay('29/02/2024')).toBe('2024-02-29');
    expect(isoDay('31/02/2026')).toBe('');

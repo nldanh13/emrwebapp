@@ -26,7 +26,9 @@ export function readGrid(raw, delimiter = '\t', limit = 250000) {
       finishRow();
     } else if (closed) throw new Error('Dấu ngoặc kép không hợp lệ. Hãy sao chép lại bảng.');
     else if (ch === '"' && field === '') quoted = true;
-    else if (ch === '"') throw new Error('Dấu ngoặc kép không hợp lệ.');
+    // Excel clipboard TSV có thể chứa dấu ngoặc kép nguyên văn giữa ô (ví dụ mảng JSON).
+    // CSV vẫn giữ kiểm tra chặt; ô TSV được bao ngoặc kép vẫn xử lý escape/xuống dòng như cũ.
+    else if (ch === '"' && delimiter !== '\t') throw new Error('Dấu ngoặc kép không hợp lệ.');
     else field += ch;
   }
   if (quoted) throw new Error('Ô có dấu ngoặc kép chưa đóng.');
