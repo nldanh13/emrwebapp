@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe,it,expect } from 'vitest';
 import { createRequire } from 'node:module';
 import { mkdtempSync,writeFileSync,rmSync } from 'node:fs';
@@ -30,5 +31,23 @@ describe('nguồn đối chiếu giới hạn',()=>{
      writeFileSync(path.join(dir,'encounters.csv'),'patient_code\nFAKE001');
      expect(()=>readAdminSources(dir,validateAdminCodes(['FAKE001']))).toThrow();
    }finally{rmSync(dir,{recursive:true,force:true});}
+ });
+});
+
+describe('quyền truy cập route đối chiếu',()=>{
+ it('từ chối vai trò thấp, sai workspace; chỉ cho đúng quyền và workspace qua middleware',()=>{
+   const {authorizeRequest,requiredRoleForRequest}=require('../services/authz');
+   const call=(auth,sid)=>{
+     let status=0, code='', passed=false;
+     const req={method:'POST',path:'/research/archive/admin-reconciliation',auth,query:{},get:key=>key==='x-session-id'?sid:undefined};
+     const res={status:n=>{status=n;return res;},json:body=>{code=body.code;return res;}};
+     expect(requiredRoleForRequest(req)).toBe('supervisor');
+     authorizeRequest(req,res,()=>{passed=true;});
+     return {status,code,passed};
+   };
+   expect(call(null,'allowed')).toMatchObject({status:403,code:'ROLE_FORBIDDEN',passed:false});
+   expect(call({role:'researcher',sessions:['allowed']},'allowed')).toMatchObject({status:403,code:'ROLE_FORBIDDEN',passed:false});
+   expect(call({role:'supervisor',sessions:['allowed']},'other')).toMatchObject({status:403,code:'SESSION_FORBIDDEN',passed:false});
+   expect(call({role:'supervisor',sessions:['allowed']},'allowed').passed).toBe(true);
  });
 });
