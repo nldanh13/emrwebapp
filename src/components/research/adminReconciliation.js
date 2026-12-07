@@ -93,7 +93,7 @@ const fields = [
 ];
 export const unsupported = ['sex','nghe_nghiep','hoc_van','hoc_van_code','dan_toc','dan_toc_code','ngay_pt_du_kien','bmi','tg_pt','chan_doan_code','Phan_loai_chan_doan','Loai_PT_code','loai_pt','vung_pt_code','vung_pt','pp_pt','vo_cam','mat_mau','truyen_mau'];
 
-export function compareAdmin(input, patients, encounters, surgeries) {
+export function compareAdmin(input, patients, encounters, surgeries, choices = {}) {
   const pMap=groups(patients,'patient_code'), eMap=groups(encounters,'patient_code'), sMap=groups(surgeries,'encounter_id');
   const seen=new Set(), duplicates=new Set();
   for (const row of input.rows) {
@@ -104,32 +104,37 @@ export function compareAdmin(input, patients, encounters, surgeries) {
   const output=[];
   for (const [i,row] of input.rows.entries()) {
     const code=value(row.patient_code), date=isoDay(row.ngay_nhap_vien), key=code+'|'+date;
-    const matching=(eMap.get(code)||[]).filter(e=>date && isoDay(e.admission_date)===date);
-    const e=matching[0]||{};
+    const all=eMap.get(code)||[];
+    const matching=all.filter(e=>date && isoDay(e.admission_date)===date);
+    const choice=choices[i+2]||{};
+    const picked=choice.encounter_id?all.filter(e=>value(e.encounter_id)===choice.encounter_id):matching;
+    const e=picked.length===1?picked[0]:{};
     const reviewFlag=value(e.needs_manual_review).toLowerCase();
     const issue=!/^[A-Za-z0-9._-]{1,64}$/.test(code)||!date ? 'Khóa Excel không hợp lệ'
       : duplicates.has(key) ? 'Trùng khóa trong Excel'
-      : !matching.length ? 'Không tìm thấy đợt đúng ngày vào'
-      : matching.length!==1 ? 'Nhiều đợt cùng ngày vào'
-      : !value(e.encounter_id)||!/^(|0|false)$/.test(reviewFlag) ? 'Đợt chưa đủ căn cứ xác minh'
+      : !picked.length ? 'Không tìm thấy đợt đúng ngày vào'
+      : picked.length!==1 ? 'Nhiều đợt cùng ngày vào'
+      : !value(e.encounter_id)||value(e.encounter_id).startsWith('enc_unresolved_')||!/^(|0|false)$/.test(reviewFlag) ? 'Đợt chưa đủ căn cứ xác minh'
       : '';
     const people=pMap.get(code)||[];
     const p=people.length===1?people[0]:{};
     const candidates=(sMap.get(value(e.encounter_id))||[]).filter(s=>value(s.patient_code)===code);
     // Không chọn ca theo ngày mổ Excel (chính ngày này cần kiểm lại).
     const eligible=candidates.filter(s=>value(s.encounter_match_status)==='matched' && /^(1|true)$/.test(value(s.is_within_encounter).toLowerCase()));
-    const s=candidates.length===1 && eligible.length===1?eligible[0]:{};
+    const selected=choice.surgery_id?eligible.filter(s=>value(s.surgery_id)===choice.surgery_id):[];
+    const s=choice.surgery_id?(selected.length===1?selected[0]:{}):candidates.length===1 && eligible.length===1?eligible[0]:{};
     const ctx={p,e,s};
     for (const [col,label,source,get,normalize] of fields) {
       if (!input.columns.includes(col)) continue;
       const old=value(row[col]), next=issue?'':value(get(ctx));
       const usesS=source.startsWith('surgery_results')||source.startsWith('tính');
       const detail=issue || (source.startsWith('patients')&&people.length!==1?'Thiếu hoặc trùng hồ sơ người bệnh':'')
-        || (usesS&&candidates.length>1?'Có nhiều PT/TT, cần xác định ca mổ chính':'')
+        || (usesS&&choice.surgery_id&&selected.length!==1?'Ca PT/TT đã chọn không còn hợp lệ':'')
+        || (usesS&&!choice.surgery_id&&candidates.length>1?'Có nhiều PT/TT, cần xác định ca mổ chính':'')
         || (usesS&&candidates.length===1&&eligible.length!==1?'Ca PT/TT chưa ghép chắc chắn':'');
       const a=normalize(old), b=normalize(next);
       const status=detail?'Cần kiểm tra đợt/nguồn':!next?'Thiếu nguồn kho':!old?'Thiếu Excel':!a||!b?'Cần kiểm tra định dạng':a===b?'Khớp với kho':'Sai khác';
-      output.push({row:i+2,patient_code:code,admission:date,encounter_id:issue?'':value(e.encounter_id),column:col,label,old,next,source,status,note:detail});
+      output.push({row:i+2,patient_code:code,admission:date,encounter_id:issue?'':value(e.encounter_id),column:col,label,old,next,source,status,note:detail,surgery_id:usesS?value(s.surgery_id):''});
     }
   }
   return output;
@@ -142,6 +147,20 @@ const csvCell = v => {
   return '"'+s.replace(/"/g,'""')+'"';
 };
 export function reportCsv(rows,runId) {
-  const keys=['row','patient_code','admission','encounter_id','column','label','old','next','source','status','note'];
+  const keys=['row','patient_code','admission','encounter_id','column','label','old','next','source','status','note','surgery_id'];
   return '\uFEFF'+[...[[...keys,'run_id']],...rows.map(r=>[...keys.map(k=>r[k]),runId])].map(r=>r.map(csvCell).join(',')).join('\r\n');
+}
+
+export const decisionKey = r => r.row+'|'+r.column;
+export const canApplyAdmin = r => Boolean(r.encounter_id&&r.next&&['Sai khác','Thiếu Excel'].includes(r.status));
+export function adminReviewed(input, rows, decisions) {
+  const copy=input.rows.map(r=>({...r}));
+  for(const r of rows) {
+    if(decisions[decisionKey(r)]!=='apply'||!canApplyAdmin(r))continue;
+    if(!copy[r.row-2]||!input.columns.includes(r.column)||value(copy[r.row-2][r.column])!==r.old)throw new Error('Dữ liệu gốc đã đổi; đối chiếu lại.');
+    const dayCols=['ngay_sinh','ngay_nhap_vien','ngay_ra_vien_emr','ngay_pt_thuc'];
+    const day=dayCols.includes(r.column)?isoDay(r.next):'';
+    copy[r.row-2][r.column]=day?day.split('-').reverse().join('/'):r.next;
+  }
+  return copy;
 }

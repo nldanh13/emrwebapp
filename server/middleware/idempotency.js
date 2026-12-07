@@ -20,6 +20,7 @@ const PROTECTED_PREFIXES = [
   '/clinic/monitor/tasks',
   '/research/archive/run',
   '/research/archive/collect-auto',
+  '/research/archive/admin-reconciliation/collect',
   '/research/archive/fetch-',
   '/research/archive/normalize',
   '/research/archive/finalize-dataset',

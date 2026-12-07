@@ -51,3 +51,19 @@ describe('quyền truy cập route đối chiếu',()=>{
    expect(call({role:'supervisor',sessions:['allowed']},'allowed').passed).toBe(true);
  });
 });
+
+describe('chọn đợt lấy bổ sung',()=>{
+ it('chỉ chọn dòng nguồn đúng BN + Mã NC + thời điểm vào, không mở rộng sang đợt khác',()=>{
+   const {validateAdminFetch,selectAdminFetchCases}=require('./admin_reconciliation');
+   const targets=[{patient_code:'FAKE001',encounter_id:'enc_fake'}];
+   const input=validateAdminFetch({adminTargets:targets,parts:['profile','surgery']});
+   expect(input.codes).toEqual(['FAKE001']);
+   const e={...targets[0],research_code:'NCFAKE',admission_date:'2026-05-12 08:00'};
+   const raw={'Mã BN':'FAKE001','Mã NC':'NCFAKE','Research key':'fake_key','Ngày vào viện':'08:00 12/05/2026'};
+   expect(selectAdminFetchCases(targets,[e],[raw,{...raw,'Mã NC':'other'}],'fake')[0].rows).toEqual([raw]);
+   expect(()=>selectAdminFetchCases(targets,[e],[raw,raw],'fake')).toThrow();
+   expect(()=>selectAdminFetchCases(targets,[e],[{...raw,'Mã BN':'OTHER'}],'fake')).toThrow();
+   expect(()=>validateAdminFetch({adminTargets:targets,parts:['xn']})).toThrow();
+   expect(()=>validateAdminFetch({adminTargets:[{...targets[0],encounter_id:'enc_unresolved_fake'}],parts:['profile']})).toThrow();
+ });
+});

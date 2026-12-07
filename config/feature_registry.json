@@ -1162,6 +1162,7 @@
           "action": "execute",
           "gate": true
         },
+        { "method": "POST", "path": "/research/archive/admin-reconciliation/collect", "action": "execute", "gate": true },
         {
           "method": "POST",
           "path": "/research/archive/fetch-order-history",
@@ -1238,6 +1239,7 @@
           "gate": true
         },
         { "method": "POST", "path": "/research/archive/admin-reconciliation", "action": "audit", "gate": true },
+        { "method": "POST", "path": "/research/archive/admin-reconciliation/collect", "action": "audit", "gate": true },
         {
           "method": "POST",
           "path": "/research/archive/finalize-dataset",

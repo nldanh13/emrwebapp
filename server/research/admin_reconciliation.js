@@ -2,10 +2,12 @@
 const fs=require('fs');
 const path=require('path');
 const {readCsvFileRows}=require('./csv_reader');
+const {isoDateTime,isoDate,firstNonEmpty}=require('./encounter_context');
+const {researchHchanhMeta}=require('./research_source');
 const FIELDS={
  patients:['patient_code','birth_date','sex','address'],
- encounters:['patient_code','encounter_id','admission_date','discharge_date','needs_manual_review','admission_weight_kg','admission_height_cm','diagnosis_raw','treatment_duration'],
- surgeries:['patient_code','encounter_id','encounter_match_status','is_within_encounter','surgery_date','surgery_datetime','surgery_method','anesthesia_method'],
+ encounters:['patient_code','encounter_id','research_code','admission_date','discharge_date','needs_manual_review','admission_weight_kg','admission_height_cm','diagnosis_raw','treatment_duration'],
+ surgeries:['surgery_id','surgery_name','patient_code','encounter_id','encounter_match_status','is_within_encounter','surgery_date','surgery_datetime','surgery_method','anesthesia_method'],
 };
 const FILES={patients:'patients.csv',encounters:'encounters.csv',surgeries:'surgery_results.csv'};
 function fail(message,status=400){const e=new Error(message);e.status=status;throw e;}
@@ -43,4 +45,35 @@ function readAdminSources(dir,codes){
  if(snapshot(dir)!==start)fail('Kho thay đổi trong lúc đọc. Hãy đối chiếu lại sau khi chuẩn hóa.',409);
  return result;
 }
-module.exports={validateAdminCodes,readAdminSources,FIELDS};
+// Chỉ nhận khóa đã chọn; không tự mở rộng ra các đợt khác của cùng Mã BN.
+const ADMIN_PARTS=['profile','discharge','surgery'];
+function validateAdminFetch(body){
+ const targets=body?.adminTargets, parts=body?.parts;
+ if(!Array.isArray(targets)||!targets.length||targets.length>10||!Array.isArray(parts)||!parts.length||parts.some(p=>!ADMIN_PARTS.includes(p)))fail('Mỗi lô từ 1 đến 10 đợt và chỉ chọn Hồ sơ nền/Ra viện/Phẫu thuật.');
+ const keys=new Set();
+ for(const t of targets){
+   if(!t||typeof t.patient_code!=='string'||!/^[A-Za-z0-9._-]{1,64}$/.test(t.patient_code)||typeof t.encounter_id!=='string'||!t.encounter_id||t.encounter_id.length>200||t.encounter_id.startsWith('enc_unresolved_')||keys.has(t.encounter_id))fail('Danh sách đợt không hợp lệ hoặc trùng. Hãy chọn lại đợt.');
+   keys.add(t.encounter_id);
+ }
+ return {targets,parts:[...new Set(parts)],codes:[...new Set(targets.map(t=>t.patient_code))]};
+}
+function selectAdminFetchCases(targets,encounters,sourceRows,runId){
+ const out=[],used=new Set();
+ for(const t of targets){
+   const found=encounters.filter(e=>e.patient_code===t.patient_code&&e.encounter_id===t.encounter_id);
+   if(found.length!==1)fail('Đợt đã chọn không còn duy nhất trong kho. Hãy đối chiếu lại.',409);
+   const e=found[0], stamp=isoDateTime(e.admission_date)||isoDate(e.admission_date);
+   if(!stamp||!e.research_code)fail('Đợt thiếu thời điểm vào hoặc Mã NC. Hãy quét lại danh sách.',409);
+   const matches=sourceRows.filter(r=>{
+     const m=researchHchanhMeta(r,runId);
+     return m.ma_bn===t.patient_code&&m.research_code===e.research_code
+       &&(isoDateTime(m.admission_raw)||isoDate(m.admission_raw))===stamp;
+   });
+   if(matches.length!==1)fail('Không xác định duy nhất dòng nguồn của đợt. Hãy quét hoặc xác minh thủ công.',409);
+   const key=researchHchanhMeta(matches[0],runId).source_key;
+   if(!key||used.has(key))fail('Khóa dòng nguồn trùng hoặc thiếu. Không gửi yêu cầu EMR.',409);
+   used.add(key);out.push({code:t.patient_code,rows:matches});
+ }
+ return out;
+}
+module.exports={validateAdminCodes,readAdminSources,FIELDS,validateAdminFetch,selectAdminFetchCases};

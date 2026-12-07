@@ -35,7 +35,8 @@ const { runXnCdhaSubsetForCollection, scheduleNormalizeAfterCollection, syncColl
 const { appendResearchRunLog } = require('../research/case_trace');
 const { readJsonSafe } = require('../utils/file');
 const { beginResearchTask, updateResearchTask, finishResearchTask } = require('../research/progress_snapshot');
-const { RESEARCH_SCOPE_LOCKS, researchScopeKey } = require('../research/research_http');
+const { RESEARCH_SCOPE_LOCKS, researchScopeKey, researchResponseShouldRedact } = require('../research/research_http');
+const { validateAdminFetch, selectAdminFetchCases, readAdminSources } = require('../research/admin_reconciliation');
 
 const MAX_BATCH_PATIENTS = 200;
 const PATIENT_CODE_RE = /^[A-Za-z0-9._-]{1,64}$/;
@@ -173,13 +174,20 @@ async function runDirectPatientNoFinalize(ctx, sc, rows, requestedParts, headles
   return { cancelled: false, results };
 }
 
-async function handleBatch(req, res, studyIdParam = '') {
+async function handleBatch(req, res, studyIdParam = '', adminOnly = false) {
   const ctx = getRuntimePaths(req);
   let lockKey = '';
   let lockToken = null;
 
   try {
-    const patientCodes = patientCodesFrom(req);
+    let admin = null;
+    if (adminOnly) {
+      if (researchResponseShouldRedact(req)) return res.status(403).json({status:'error',message:'Cần quyền truy cập nghiên cứu có định danh.'});
+      admin = validateAdminFetch(req.body);
+      if (!req.body?.runId || req.body.runId !== resolveArchiveRunIdForAction('latest')) return res.status(409).json({status:'error',message:'Run đã đổi. Hãy đối chiếu lại.'});
+      if ([...RESEARCH_SCOPE_LOCKS.keys()].some(k=>k==='archive'||k.startsWith('archive:'))) return res.status(409).json({status:'error',message:'Kho đang chạy. Chờ tác vụ và chuẩn hóa kết thúc.'});
+    }
+    const patientCodes = admin ? admin.codes : patientCodesFrom(req);
     if (patientCodes === null) return false;
     // Chế độ cầu nối (VPS): chưa nối tab EMR ở bệnh viện thì báo ngay, không chạy worker để rồi lỗi từng ca.
     const bridgeBlocker = require('../services/emr_bridge').collectionBlocker();
@@ -203,9 +211,9 @@ async function handleBatch(req, res, studyIdParam = '') {
       rowsByCode.get(code).push(row);
     }
 
-    const cases = [];
+    const cases = admin ? selectAdminFetchCases(admin.targets,readAdminSources(sc.runDir,new Set(admin.codes)).encounters,sc.sourceRows,sc.runId) : [];
     let missingCount = 0;
-    for (const code of patientCodes) {
+    for (const code of admin ? [] : patientCodes) {
       const rows = rowsByCode.get(code) || [];
       if (!rows.length) {
         missingCount += 1;
@@ -221,7 +229,7 @@ async function handleBatch(req, res, studyIdParam = '') {
       return true;
     }
 
-    lockKey = researchScopeKey(req);
+    lockKey = admin ? 'archive' : researchScopeKey(req);
     const holder = RESEARCH_SCOPE_LOCKS.get(lockKey);
     if (holder) {
       res.status(409).json({
@@ -233,12 +241,12 @@ async function handleBatch(req, res, studyIdParam = '') {
       return true;
     }
 
-    const label = `Thu thập trực tiếp ${cases.length} người bệnh`;
+    const label = admin ? `Lấy bổ sung hành chánh ${cases.length} đợt` : `Thu thập trực tiếp ${cases.length} người bệnh`;
     lockToken = { label, since: nowIso(), sid: ctx.sid };
     RESEARCH_SCOPE_LOCKS.set(lockKey, lockToken);
 
     const body = { ...(req.body || {}) };
-    const requestedParts = collection.resolveCollectionParts({ requested: body.parts });
+    const requestedParts = admin ? admin.parts : collection.resolveCollectionParts({ requested: body.parts });
     const headless = researchHeadlessFromBody(body);
 
     const task = beginResearchTask(sc.runDir, {
@@ -368,11 +376,16 @@ async function handleBatch(req, res, studyIdParam = '') {
     if (lockKey && lockToken && RESEARCH_SCOPE_LOCKS.get(lockKey) === lockToken) {
       RESEARCH_SCOPE_LOCKS.delete(lockKey);
     }
-    console.error(err);
+    if (!adminOnly) console.error(err);
     if (!res.headersSent) res.status(err.status || 500).json({ status: 'error', message: String(err.message || err) });
     return true;
   }
 }
+
+router.post('/research/archive/admin-reconciliation/collect', async (req,res) => {
+  res.setHeader('Cache-Control','no-store');
+  await handleBatch(req,res,'',true);
+});
 
 router.post('/research/archive/collect-auto', async (req, res, next) => {
   if (req.body?.patientCodes === undefined) return next();

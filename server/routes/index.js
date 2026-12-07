@@ -41,6 +41,7 @@ const HEAVY_TASK_ROUTES = [
   '/research/archive/fetch-hchanh',
   '/research/archive/fetch-order-history',
   '/research/archive/collect-auto',
+  '/research/archive/admin-reconciliation/collect',
   '/research/archive/normalize',
   '/research/archive/finalize-dataset',
   '/research/archive/build-encoded-dataset',
