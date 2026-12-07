@@ -109,7 +109,7 @@ export function compareAdmin(input, patients, encounters, surgeries) {
       : duplicates.has(key) ? 'Trùng khóa trong Excel'
       : !matching.length ? 'Không tìm thấy đợt đúng ngày vào'
       : matching.length!==1 ? 'Nhiều đợt cùng ngày vào'
-      : !value(e.encounter_id)||!/^(0|false)$/.test(reviewFlag) ? 'Đợt chưa đủ căn cứ xác minh'
+      : !value(e.encounter_id)||!/^(|0|false)$/.test(reviewFlag) ? 'Đợt chưa đủ căn cứ xác minh'
       : '';
     const people=pMap.get(code)||[];
     const p=people.length===1?people[0]:{};

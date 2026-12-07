@@ -5,7 +5,7 @@ import { Btn, Spinner } from '../shared.jsx';
 import { inp } from './researchUi.jsx';
 import { saveBlob } from './researchFormat.js';
 import { useUnsavedChangesGuard } from '../../hooks/useTabActivity.js';
-import { readGrid, researchInput, compareAdmin, reportCsv, unsupported } from './adminReconciliation.js';
+import { researchInput, compareAdmin, reportCsv, unsupported } from './adminReconciliation.js';
 
 export function AdminReconciliationView({ runId, visible }) {
   const [raw,setRaw]=useState('');
@@ -22,17 +22,12 @@ export function AdminReconciliationView({ runId, visible }) {
       const input=researchInput(raw);
       const access=await api.getResearchIdentifiedAccess();
       if (!access?.allowed) throw new Error('Cần quyền supervisor/admin và bật quyền xuất có định danh đã được bệnh viện phê duyệt.');
-      // Dùng API xuất có sẵn, quyền + audit server giữ nguyên. Cố định cùng run, không mở EMR.
-      const tables=[];
-      const required=[['patient_master','patient_code','birth_date'],['encounters','patient_code','encounter_id','admission_date','needs_manual_review'],['surgery_results','patient_code','encounter_id','encounter_match_status','is_within_encounter']];
-      for (const [table,...cols] of required) {
-        const {blob}=await api.downloadResearchArchiveCsv({table,runId,redact:false});
-        if (blob.size>32*1024*1024) throw new Error('Bảng kho quá lớn để đối chiếu trên trình duyệt. Không tạo kết quả.');
-        const parsed=readGrid(await blob.text(),',');
-        if (cols.some(c=>!parsed.columns.includes(c))) throw new Error('Bảng nguồn thiếu khóa/cột bắt buộc; hãy chuẩn hóa lại hoặc kiểm tra quyền xuất.');
-        tables.push(parsed.rows);
-      }
-      const rows=compareAdmin(input,...tables);
+      const codes=[...new Set(input.rows.map(r=>String(r.patient_code||'').trim()).filter(c=>/^[A-Za-z0-9._-]{1,64}$/.test(c)))];
+      if (!codes.length) throw new Error('Không có Mã BN hợp lệ.');
+      const data=await api.getResearchAdminReconciliation({runId,patientCodes:codes});
+      if (data?.run_id!==runId || !Array.isArray(data.patients) || !Array.isArray(data.encounters) || !Array.isArray(data.surgeries))
+        throw new Error('Kho trả về nguồn không hợp lệ. Không tạo kết quả.');
+      const rows=compareAdmin(input,data.patients,data.encounters,data.surgeries);
       setReport({rows,runId,caseCount:input.rows.length,unsupported:unsupported.filter(k=>input.columns.includes(k))});
     } catch(e) { setError(String(e?.message||'Không đối chiếu được.')); }
     finally {setBusy(false);}
@@ -48,7 +43,7 @@ export function AdminReconciliationView({ runId, visible }) {
       <textarea aria-label="Dữ liệu Excel cần đối chiếu" value={raw} disabled={busy} onChange={e=>{setRaw(e.target.value);setReport(null);setError('');setPage(0);}}
         rows={5} style={{...inp,display:'block',width:'100%',boxSizing:'border-box',resize:'vertical',marginTop:6}} />
     </label>
-    <p style={{fontSize:FS.xs,color:C.text2}}>Chỉ thực hiện trên máy được phép xử lý bệnh án. Khi bấm đối chiếu, trình duyệt đọc ba bảng có định danh của run hiện tại theo quyền xuất hiện có; không gửi bảng Excel lên máy chủ. Dữ liệu tạm ở RAM, không lưu localStorage.</p>
+    <p style={{fontSize:FS.xs,color:C.text2}}>Chỉ thực hiện trên máy được phép xử lý bệnh án. Khi bấm đối chiếu, chỉ gửi danh sách Mã BN để đọc các trường cần thiết của run đã chuẩn hóa theo quyền hiện có; không gửi nội dung khảo sát hay toàn bộ Excel. Dữ liệu tạm ở RAM, không lưu localStorage.</p>
     <div style={{display:'flex',gap:8,flexWrap:'wrap',alignItems:'center'}}>
       <Btn variant="solidPrimary" disabled={busy||!raw.trim()||!runId} onClick={compare} style={{minHeight:40}}>{busy?<><Spinner size={12}/> Đang đọc kho</>:'Đối chiếu với kho'}</Btn>
       <Btn disabled={busy} onClick={clear} style={{minHeight:40}}>Xóa dữ liệu tạm</Btn>

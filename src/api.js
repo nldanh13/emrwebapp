@@ -578,6 +578,10 @@ export const previewResearchArchiveVariables = (payload = {}) => post('/api/rese
 export const exportResearchArchiveVariables = (payload = {}) => downloadBlob('/api/research/archive/variable-export', 'du_lieu_nghien_cuu.csv', { method: 'POST', body: payload });
 export const getResearchStudySuggestions = () => get('/api/research/archive/study-suggestions');
 export const getResearchArchivePipeline = () => get('/api/research/archive/pipeline');
+export const getResearchAdminReconciliation = ({ runId, patientCodes }) => {
+  const params = new URLSearchParams({runId, identified:'1', purpose:'admin_reconciliation'});
+  return post('/api/research/archive/admin-reconciliation?' + params, {patientCodes});
+};
 export const getResearchStudyVariableStats = (studyId) => get(`/api/research/studies/${encodeURIComponent(studyId)}/variable-stats`);
 export const downloadResearchArchiveCsv = ({ table = 'analysis_ready', runId = 'latest', redact = true } = {}) => {
   const params = new URLSearchParams();

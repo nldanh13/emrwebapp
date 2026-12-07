@@ -2,7 +2,7 @@ import { describe,it,expect } from 'vitest';
 import { readGrid,researchInput,isoDay,compareAdmin,reportCsv } from './adminReconciliation.js';
 const input=researchInput('patient_code\tngay_nhap_vien\tngay_sinh\tcan_nang\tngay_pt_thuc\nFAKE001\t12/05/2026\t01/01/1980\t65\t14/05/2026');
 const p=[{patient_code:'FAKE001',birth_date:'1980-01-01'}];
-const e={patient_code:'FAKE001',encounter_id:'fake_enc',admission_date:'2026-05-12 08:30',needs_manual_review:'0',admission_weight_kg:'67'};
+const e={patient_code:'FAKE001',encounter_id:'fake_enc',admission_date:'2026-05-12 08:30',needs_manual_review:'',admission_weight_kg:'67'};
 const s={patient_code:'FAKE001',encounter_id:'fake_enc',encounter_match_status:'matched',is_within_encounter:'1',surgery_date:'2026-05-15'};
 const result=(rows,col)=>rows.find(r=>r.column===col);
 describe('đối chiếu hành chánh',()=>{
