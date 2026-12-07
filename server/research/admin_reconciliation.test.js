@@ -23,7 +23,8 @@ describe('nguồn đối chiếu giới hạn',()=>{
        writeFileSync(path.join(dir,files[table]),[cols.concat('citizen_id').join(','),row('FAKE001'),row('FAKE002')].join('\n'));
      }
      const data=readAdminSources(dir,validateAdminCodes(['FAKE001']));
-     for(const rows of Object.values(data)){
+     expect(data.source_version).toMatch(/^[a-f0-9]{64}$/);
+     for(const rows of [data.patients,data.encounters,data.surgeries]){
        expect(rows).toHaveLength(1);
        expect(rows[0].patient_code).toBe('FAKE001');
        expect(rows[0]).not.toHaveProperty('citizen_id');
@@ -37,9 +38,9 @@ describe('nguồn đối chiếu giới hạn',()=>{
 describe('quyền truy cập route đối chiếu',()=>{
  it('từ chối vai trò thấp, sai workspace; chỉ cho đúng quyền và workspace qua middleware',()=>{
    const {authorizeRequest,requiredRoleForRequest}=require('../services/authz');
-   const call=(auth,sid)=>{
+   const call=(auth,sid,route='/research/archive/admin-reconciliation')=>{
      let status=0, code='', passed=false;
-     const req={method:'POST',path:'/research/archive/admin-reconciliation',auth,query:{},get:key=>key==='x-session-id'?sid:undefined};
+     const req={method:'POST',path:route,auth,query:{},get:key=>key==='x-session-id'?sid:undefined};
      const res={status:n=>{status=n;return res;},json:body=>{code=body.code;return res;}};
      expect(requiredRoleForRequest(req)).toBe('supervisor');
      authorizeRequest(req,res,()=>{passed=true;});
@@ -49,5 +50,28 @@ describe('quyền truy cập route đối chiếu',()=>{
    expect(call({role:'researcher',sessions:['allowed']},'allowed')).toMatchObject({status:403,code:'ROLE_FORBIDDEN',passed:false});
    expect(call({role:'supervisor',sessions:['allowed']},'other')).toMatchObject({status:403,code:'SESSION_FORBIDDEN',passed:false});
    expect(call({role:'supervisor',sessions:['allowed']},'allowed').passed).toBe(true);
+   const fetchRoute='/research/archive/admin-reconciliation/collect';
+   expect(call({role:'researcher',sessions:['allowed']},'allowed',fetchRoute).passed).toBe(false);
+   expect(call({role:'supervisor',sessions:['allowed']},'other',fetchRoute).passed).toBe(false);
+   expect(call({role:'supervisor',sessions:['allowed']},'allowed',fetchRoute).passed).toBe(true);
+ });
+});
+
+describe('chọn đợt lấy bổ sung',()=>{
+ it('chỉ chọn dòng nguồn đúng BN + Mã NC + thời điểm vào, không mở rộng sang đợt khác',()=>{
+   const {validateAdminFetch,selectAdminFetchCases}=require('./admin_reconciliation');
+   const targets=[{patient_code:'FAKE001',encounter_id:'enc_fake'}];
+   const input=validateAdminFetch({adminTargets:targets,parts:['profile','surgery']});
+   expect(input.codes).toEqual(['FAKE001']);
+   const e={...targets[0],research_code:'NCFAKE',admission_date:'2026-05-12 08:00'};
+   const raw={'Mã BN':'FAKE001','Mã NC':'NCFAKE','Research key':'fake_key','Ngày vào viện':'08:00 12/05/2026'};
+   expect(selectAdminFetchCases(targets,[e],[raw,{...raw,'Mã NC':'other'}],'fake')[0].rows).toEqual([raw]);
+   expect(()=>selectAdminFetchCases(targets,[e],[raw,raw],'fake')).toThrow();
+   expect(()=>selectAdminFetchCases(targets,[e],[{...raw,'Mã BN':'OTHER'}],'fake')).toThrow();
+   expect(()=>validateAdminFetch({adminTargets:targets,parts:['xn']})).toThrow();
+   expect(()=>validateAdminFetch({adminTargets:[targets[0],{...targets[0],encounter_id:'another'}],parts:['profile']})).toThrow();
+   const stable={...raw,encounter_id:'enc_fake','Mã NC':''};
+   expect(selectAdminFetchCases(targets,[{...e,research_code:''}],[stable],'fake')[0].rows).toEqual([stable]);
+   expect(()=>validateAdminFetch({adminTargets:[{...targets[0],encounter_id:'enc_unresolved_fake'}],parts:['profile']})).toThrow();
  });
 });

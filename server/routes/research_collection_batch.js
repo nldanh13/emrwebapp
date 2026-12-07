@@ -14,6 +14,7 @@ const { patientCode } = require('../research/table_io');
 const { firstNonEmpty } = require('../research/encounter_context');
 const {
   ARCHIVE_ID,
+  archiveDir,
   archiveRunsDir,
   archiveSourcePath,
   cohortPath,
@@ -35,19 +36,22 @@ const { runXnCdhaSubsetForCollection, scheduleNormalizeAfterCollection, syncColl
 const { appendResearchRunLog } = require('../research/case_trace');
 const { readJsonSafe } = require('../utils/file');
 const { beginResearchTask, updateResearchTask, finishResearchTask } = require('../research/progress_snapshot');
-const { RESEARCH_SCOPE_LOCKS, researchScopeKey } = require('../research/research_http');
+const { RESEARCH_SCOPE_LOCKS, researchScopeKey, researchResponseShouldRedact } = require('../research/research_http');
+const { validateAdminFetch, selectAdminFetchCases, readAdminSources } = require('../research/admin_reconciliation');
+const {buildPipelineInfo}=require('../research/pipeline_info');
+const {getFeature}=require('../services/feature_registry');
 
 const MAX_BATCH_PATIENTS = 200;
 const PATIENT_CODE_RE = /^[A-Za-z0-9._-]{1,64}$/;
 
-function scopeFromRequest(req, studyIdParam = '') {
+function scopeFromRequest(req, studyIdParam = '', adminOnly = false) {
   if (!studyIdParam) {
     const archive = readArchive();
     const runId = resolveArchiveRunIdForAction(req.body?.runId || req.query?.runId || 'latest');
     if (!runId) return { error: 'Kho gốc chưa có run. Chạy Bước 1 — Quét danh sách trước.' };
     const runDir = path.join(archiveRunsDir(), runId);
-    const fromDate = String(req.body?.fromDate || archive.scan_from_date || '').trim();
-    const toDate = String(req.body?.toDate || archive.scan_to_date || todayDateInput()).trim();
+    const fromDate = String((adminOnly ? '' : req.body?.fromDate) || archive.scan_from_date || '').trim();
+    const toDate = String((adminOnly ? '' : req.body?.toDate) || archive.scan_to_date || todayDateInput()).trim();
     const src = readResearchHchanhSourceRows(runDir, archiveSourcePath(), {
       sourceRunId: runId,
       dateDefaults: { from_date: fromDate, to_date: toDate },
@@ -173,19 +177,28 @@ async function runDirectPatientNoFinalize(ctx, sc, rows, requestedParts, headles
   return { cancelled: false, results };
 }
 
-async function handleBatch(req, res, studyIdParam = '') {
+async function handleBatch(req, res, studyIdParam = '', adminOnly = false) {
   const ctx = getRuntimePaths(req);
   let lockKey = '';
   let lockToken = null;
 
   try {
-    const patientCodes = patientCodesFrom(req);
+    let admin = null;
+    if (adminOnly) {
+      if (researchResponseShouldRedact(req)) return res.status(403).json({status:'error',message:'Cần quyền truy cập nghiên cứu có định danh.'});
+      if(getFeature('research.dataset')?.enabled!==true) return res.status(409).json({status:'skipped',code:'FEATURE_DISABLED',message:'Chức năng đối chiếu dữ liệu nghiên cứu đang tắt.'});
+      admin = validateAdminFetch(req.body);
+      if(!/^[a-f0-9]{64}$/.test(String(req.body?.sourceVersion||''))) return res.status(400).json({status:'error',message:'Thiếu phiên bản nguồn. Hãy đối chiếu lại.'});
+      if (!req.body?.runId || req.body.runId !== resolveArchiveRunIdForAction('latest')) return res.status(409).json({status:'error',message:'Run đã đổi. Hãy đối chiếu lại.'});
+      if ([...RESEARCH_SCOPE_LOCKS.keys()].some(k=>k==='archive'||k.startsWith('archive:'))) return res.status(409).json({status:'error',message:'Kho đang chạy. Chờ tác vụ và chuẩn hóa kết thúc.'});
+    }
+    const patientCodes = admin ? admin.codes : patientCodesFrom(req);
     if (patientCodes === null) return false;
     // Chế độ cầu nối (VPS): chưa nối tab EMR ở bệnh viện thì báo ngay, không chạy worker để rồi lỗi từng ca.
     const bridgeBlocker = require('../services/emr_bridge').collectionBlocker();
     if (bridgeBlocker) { res.status(409).json({ status: 'error', code: 'EMR_BRIDGE_OFFLINE', message: bridgeBlocker }); return true; }
 
-    const sc = scopeFromRequest(req, studyIdParam);
+    const sc = scopeFromRequest(req, studyIdParam, adminOnly);
     if (sc.error) {
       res.status(sc.status || 400).json({ status: 'error', message: sc.error });
       return true;
@@ -203,9 +216,15 @@ async function handleBatch(req, res, studyIdParam = '') {
       rowsByCode.get(code).push(row);
     }
 
-    const cases = [];
+    if (admin) {
+      const info=buildPipelineInfo(archiveDir(),sc.runDir);
+      if (!info.exists || info.normalize?.status!=='complete' || info.normalize?.qa?.blocking>0 || info.normalize?.schema_outdated || info.fetch?.pending_normalize) return res.status(409).json({status:'error',message:'Kho chưa có bản chuẩn hóa hiện hành, toàn vẹn. Hãy chuẩn hóa trước.'});
+    }
+    const adminSource=admin?readAdminSources(sc.runDir,new Set(admin.codes)):null;
+    if(admin&&adminSource.source_version!==req.body.sourceVersion)return res.status(409).json({status:'error',message:'Nguồn đã đổi. Hãy đối chiếu lại trước khi lấy bổ sung.'});
+    const cases = admin ? selectAdminFetchCases(admin.targets,adminSource.encounters,sc.sourceRows,sc.runId) : [];
     let missingCount = 0;
-    for (const code of patientCodes) {
+    for (const code of admin ? [] : patientCodes) {
       const rows = rowsByCode.get(code) || [];
       if (!rows.length) {
         missingCount += 1;
@@ -221,7 +240,7 @@ async function handleBatch(req, res, studyIdParam = '') {
       return true;
     }
 
-    lockKey = researchScopeKey(req);
+    lockKey = admin ? 'archive' : researchScopeKey(req);
     const holder = RESEARCH_SCOPE_LOCKS.get(lockKey);
     if (holder) {
       res.status(409).json({
@@ -233,13 +252,13 @@ async function handleBatch(req, res, studyIdParam = '') {
       return true;
     }
 
-    const label = `Thu thập trực tiếp ${cases.length} người bệnh`;
+    const label = admin ? `Lấy bổ sung hành chánh ${cases.length} đợt` : `Thu thập trực tiếp ${cases.length} người bệnh`;
     lockToken = { label, since: nowIso(), sid: ctx.sid };
     RESEARCH_SCOPE_LOCKS.set(lockKey, lockToken);
 
     const body = { ...(req.body || {}) };
-    const requestedParts = collection.resolveCollectionParts({ requested: body.parts });
-    const headless = researchHeadlessFromBody(body);
+    const requestedParts = admin ? admin.parts : collection.resolveCollectionParts({ requested: body.parts });
+    const headless = admin ? true : researchHeadlessFromBody(body);
 
     const task = beginResearchTask(sc.runDir, {
       type: 'collect_patient_batch',
@@ -247,14 +266,14 @@ async function handleBatch(req, res, studyIdParam = '') {
       status: 'queued',
       scope: sc.scope,
       run_id: sc.runId,
-      message: `Đã nhận ${cases.length}/${patientCodes.length} Mã BN; sẽ lấy tuần tự từng ca.`,
+      message: admin ? `Đã nhận ${cases.length} đợt đã chọn; sẽ lấy theo hàng đợi chung.` : `Đã nhận ${cases.length}/${patientCodes.length} Mã BN; sẽ lấy tuần tự từng ca.`,
     });
 
     if (sc.isArchive) updateArchive({ active_run_id: sc.runId, active_mode: 'collect_patient_batch' });
 
     res.status(202).json({
       status: 'accepted',
-      message: `Đã nhận ${cases.length} Mã BN. Máy chủ sẽ lấy lần lượt từng ca.`,
+      message: admin ? `Đã nhận ${cases.length} đợt đã chọn. Máy chủ sẽ lấy qua hàng đợi chung.` : `Đã nhận ${cases.length} Mã BN. Máy chủ sẽ lấy lần lượt từng ca.`,
       run_id: sc.runId,
       task_id: task.id,
       direct_patient_batch: true,
@@ -304,7 +323,8 @@ async function handleBatch(req, res, studyIdParam = '') {
           const errors = caseErrorsForBatch({ rows: c.rows, hcProgress, results: outcome?.results || {}, runId: sc.runId });
           if (errors.length) {
             failed += 1;
-            appendResearchRunLog(sc.runDir, `[${new Date().toLocaleString('vi-VN')}] Lấy trực tiếp ca ${index + 1}/${cases.length} (Mã BN ${c.code}) có lỗi: ${errors.join(' | ')}`);
+            if (admin) appendResearchRunLog(sc.runDir, `[${new Date().toLocaleString('vi-VN')}] Lấy bổ sung đợt ${index + 1}/${cases.length}: có lỗi; xem trạng thái thu thập được phân quyền.`);
+            else appendResearchRunLog(sc.runDir, `[${new Date().toLocaleString('vi-VN')}] Lấy trực tiếp ca ${index + 1}/${cases.length} (Mã BN ${c.code}) có lỗi: ${errors.join(' | ')}`);
           } else if (!cancelled) {
             completed += 1;
           }
@@ -368,11 +388,16 @@ async function handleBatch(req, res, studyIdParam = '') {
     if (lockKey && lockToken && RESEARCH_SCOPE_LOCKS.get(lockKey) === lockToken) {
       RESEARCH_SCOPE_LOCKS.delete(lockKey);
     }
-    console.error(err);
+    if (!adminOnly) console.error(err);
     if (!res.headersSent) res.status(err.status || 500).json({ status: 'error', message: String(err.message || err) });
     return true;
   }
 }
+
+router.post('/research/archive/admin-reconciliation/collect', async (req,res) => {
+  res.setHeader('Cache-Control','no-store');
+  await handleBatch(req,res,'',true);
+});
 
 router.post('/research/archive/collect-auto', async (req, res, next) => {
   if (req.body?.patientCodes === undefined) return next();

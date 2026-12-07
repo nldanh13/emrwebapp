@@ -1,5 +1,5 @@
 import { describe,it,expect } from 'vitest';
-import { readGrid,researchInput,isoDay,compareAdmin,reportCsv } from './adminReconciliation.js';
+import { readGrid,researchInput,isoDay,compareAdmin,reportCsv,adminReviewed,decisionKey } from './adminReconciliation.js';
 const input=researchInput('patient_code\tngay_nhap_vien\tngay_sinh\tcan_nang\tngay_pt_thuc\nFAKE001\t12/05/2026\t01/01/1980\t65\t14/05/2026');
 const p=[{patient_code:'FAKE001',birth_date:'1980-01-01'}];
 const e={patient_code:'FAKE001',encounter_id:'fake_enc',admission_date:'2026-05-12 08:30',needs_manual_review:'',admission_weight_kg:'67'};
@@ -54,4 +54,31 @@ describe('đối chiếu hành chánh',()=>{
    expect(result(r,'ngay_pt_thuc').status).toBe('Thiếu nguồn kho');
  });
  it('chặn công thức CSV',()=>expect(reportCsv([{old:'=1+1'}],'run-fake')).toContain("\"'=1+1\""));
+});
+
+describe('chọn đợt, ca mổ và duyệt',()=>{
+ it('chỉ dùng ca mổ đã ghép đúng đợt; không tự chọn nhiều ca',()=>{
+   const a={...s,surgery_id:'fake_s1'},b={...s,surgery_id:'fake_s2',surgery_date:'2026-05-16'};
+   const rows=compareAdmin(input,p,[e],[a,b],{2:{encounter_id:e.encounter_id,surgery_id:b.surgery_id}});
+   expect(result(rows,'ngay_pt_thuc').next).toBe('2026-05-16');
+   const bad=compareAdmin(input,p,[e],[a,{...b,patient_code:'OTHER'}],{2:{encounter_id:e.encounter_id,surgery_id:b.surgery_id}});
+   expect(result(bad,'ngay_pt_thuc').status).toBe('Cần kiểm tra đợt/nguồn');
+   expect(compareAdmin(input,p,[{...e,needs_manual_review:'review'}],[a],{2:{encounter_id:e.encounter_id}}).every(r=>!r.next)).toBe(true);
+ });
+ it('chỉ sửa ô được duyệt, giữ nguyên dữ liệu không đối chiếu và bản gốc',()=>{
+   const data=researchInput('patient_code\tngay_nhap_vien\tcan_nang\thads_1\nFAKE001\t12/05/2026\t65\t2');
+   const rows=compareAdmin(data,p,[e],[]);
+   const reviewed=adminReviewed(data,rows,{[decisionKey(result(rows,'can_nang'))]:'apply'});
+   expect(reviewed[0]).toMatchObject({can_nang:'67',hads_1:'2'});
+   expect(data.rows[0].can_nang).toBe('65');
+   const blocked=compareAdmin(data,p,[{...e,needs_manual_review:'review'}],[]);
+   expect(adminReviewed(data,blocked,{'2|can_nang':'apply'})[0].can_nang).toBe('65');
+ });
+});
+
+it('không dùng cùng đợt cho hai dòng Excel hoặc chấp nhận ngày nguồn không hợp lệ',()=>{
+ const two=researchInput('patient_code\tngay_nhap_vien\tcan_nang\nFAKE001\t12/05/2026\t65\nFAKE001\t13/05/2026\t66');
+ expect(compareAdmin(two,p,[e],[],{3:{encounter_id:e.encounter_id}}).every(r=>r.status==='Cần kiểm tra đợt/nguồn')).toBe(true);
+ const one=researchInput('patient_code\tngay_nhap_vien\tngay_ra_vien_emr\nFAKE001\t12/05/2026\t');
+ expect(result(compareAdmin(one,p,[{...e,discharge_date:'31/02/2026'}],[]),'ngay_ra_vien_emr').status).toBe('Cần kiểm tra định dạng');
 });

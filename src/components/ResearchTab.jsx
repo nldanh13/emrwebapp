@@ -1098,7 +1098,7 @@ export default function ResearchTab({ toast, active: tabActive = true, onRunning
               </div>
             )}
             {renderWorkspace()}
-            <AdminReconciliationView runId={archive?.latest_run?.id || ''} visible={isArchive && archiveMode === 'reconcile'} />
+            <AdminReconciliationView runId={archive?.latest_run?.id || ''} visible={isArchive && archiveMode === 'reconcile'} running={serverRunning.items.some(item => item.scope === 'archive' || item.scope_key === 'archive')} />
           </div>
         </div>
       </div>
