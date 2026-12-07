@@ -39,6 +39,7 @@ const { beginResearchTask, updateResearchTask, finishResearchTask } = require('.
 const { RESEARCH_SCOPE_LOCKS, researchScopeKey, researchResponseShouldRedact } = require('../research/research_http');
 const { validateAdminFetch, selectAdminFetchCases, readAdminSources } = require('../research/admin_reconciliation');
 const {buildPipelineInfo}=require('../research/pipeline_info');
+const {getFeature}=require('../services/feature_registry');
 
 const MAX_BATCH_PATIENTS = 200;
 const PATIENT_CODE_RE = /^[A-Za-z0-9._-]{1,64}$/;
@@ -185,7 +186,9 @@ async function handleBatch(req, res, studyIdParam = '', adminOnly = false) {
     let admin = null;
     if (adminOnly) {
       if (researchResponseShouldRedact(req)) return res.status(403).json({status:'error',message:'Cần quyền truy cập nghiên cứu có định danh.'});
+      if(getFeature('research.dataset')?.enabled!==true) return res.status(409).json({status:'skipped',code:'FEATURE_DISABLED',message:'Chức năng đối chiếu dữ liệu nghiên cứu đang tắt.'});
       admin = validateAdminFetch(req.body);
+      if(!/^[a-f0-9]{64}$/.test(String(req.body?.sourceVersion||''))) return res.status(400).json({status:'error',message:'Thiếu phiên bản nguồn. Hãy đối chiếu lại.'});
       if (!req.body?.runId || req.body.runId !== resolveArchiveRunIdForAction('latest')) return res.status(409).json({status:'error',message:'Run đã đổi. Hãy đối chiếu lại.'});
       if ([...RESEARCH_SCOPE_LOCKS.keys()].some(k=>k==='archive'||k.startsWith('archive:'))) return res.status(409).json({status:'error',message:'Kho đang chạy. Chờ tác vụ và chuẩn hóa kết thúc.'});
     }
@@ -217,7 +220,9 @@ async function handleBatch(req, res, studyIdParam = '', adminOnly = false) {
       const info=buildPipelineInfo(archiveDir(),sc.runDir);
       if (!info.exists || info.normalize?.status!=='complete' || info.normalize?.qa?.blocking>0 || info.normalize?.schema_outdated || info.fetch?.pending_normalize) return res.status(409).json({status:'error',message:'Kho chưa có bản chuẩn hóa hiện hành, toàn vẹn. Hãy chuẩn hóa trước.'});
     }
-    const cases = admin ? selectAdminFetchCases(admin.targets,readAdminSources(sc.runDir,new Set(admin.codes)).encounters,sc.sourceRows,sc.runId) : [];
+    const adminSource=admin?readAdminSources(sc.runDir,new Set(admin.codes)):null;
+    if(admin&&adminSource.source_version!==req.body.sourceVersion)return res.status(409).json({status:'error',message:'Nguồn đã đổi. Hãy đối chiếu lại trước khi lấy bổ sung.'});
+    const cases = admin ? selectAdminFetchCases(admin.targets,adminSource.encounters,sc.sourceRows,sc.runId) : [];
     let missingCount = 0;
     for (const code of admin ? [] : patientCodes) {
       const rows = rowsByCode.get(code) || [];

@@ -97,7 +97,7 @@ export function AdminReconciliationView({ runId, visible, running=false }) {
    try{
      const access=await api.getResearchIdentifiedAccess();
      if(!access?.allowed)throw new Error('Không còn quyền truy cập định danh.');
-     const r=await api.collectResearchAdminReconciliation({runId,adminTargets:targets,parts});
+     const r=await api.collectResearchAdminReconciliation({runId,adminTargets:targets,parts,sourceVersion:report.data.source_version});
      if(r?.status!=='accepted'||r.run_id!==runId)throw new Error('Chưa xác nhận máy chủ nhận lô. Kiểm tra trạng thái tác vụ trước khi gửi lại.');
      setNotice(r.message+' Chờ Thu thập và Chuẩn hóa kết thúc, rồi bấm Đối chiếu lại. Không tự gửi lại.');
      setQueued([]);

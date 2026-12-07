@@ -1239,7 +1239,6 @@
           "gate": true
         },
         { "method": "POST", "path": "/research/archive/admin-reconciliation", "action": "audit", "gate": true },
-        { "method": "POST", "path": "/research/archive/admin-reconciliation/collect", "action": "audit", "gate": true },
         {
           "method": "POST",
           "path": "/research/archive/finalize-dataset",
