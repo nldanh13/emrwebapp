@@ -52,7 +52,16 @@ describe('buildTransfusionTimeline', () => {
 });
 
 describe('sinh hiệu', () => {
-  afterEach(() => localStorage.clear());
+  // Phiếu lưu tối đa 14 ngày; đồng hồ test phải đi cùng ngày của fixture.
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date(2026, 10, 10, 9, 0, 0)); });
+  afterEach(() => { localStorage.clear(); vi.useRealTimers(); });
+  it('giữ phiếu hiện tại và loại phiếu ngoài thời hạn lưu 14 ngày', () => {
+    const current = formKey('10/11/2026', 'p1');
+    const expired = formKey('26/10/2026', 'p2');
+    const form = { start: '09:30', status: 'transfuse' };
+    expect(writeTransfusionForms({ [current]: form, [expired]: form })).toBe(true);
+    expect(readTransfusionForms()).toEqual({ [current]: form });
+  });
   it('số mặc định cố định theo người bệnh/ngày/giờ/mốc, trong dải worker', () => {
     const a = defaultVitals('p1|10/11/2026|14:00|pre');
     expect(defaultVitals('p1|10/11/2026|14:00|pre')).toEqual(a);
@@ -173,8 +182,8 @@ describe('DutyReport: truyền máu không bàn giao', () => {
 
 describe('Tab Truyền máu', () => {
   let host; let root;
-  beforeEach(() => { host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host); });
-  afterEach(() => { act(() => root.unmount()); host.remove(); localStorage.clear(); });
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date(2026, 10, 10, 9, 0, 0)); host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host); });
+  afterEach(() => { act(() => root.unmount()); host.remove(); localStorage.clear(); vi.useRealTimers(); });
 
   const DATE = '10/11/2026';
   const rows = [
