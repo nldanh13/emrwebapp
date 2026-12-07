@@ -1,0 +1,44 @@
+import { describe,it,expect } from 'vitest';
+import { readGrid,researchInput,isoDay,compareAdmin,reportCsv } from './adminReconciliation.js';
+const input=researchInput('patient_code\tngay_nhap_vien\tngay_sinh\tcan_nang\tngay_pt_thuc\nFAKE001\t12/05/2026\t01/01/1980\t65\t14/05/2026');
+const p=[{patient_code:'FAKE001',birth_date:'1980-01-01'}];
+const e={patient_code:'FAKE001',encounter_id:'fake_enc',admission_date:'2026-05-12 08:30',needs_manual_review:'',admission_weight_kg:'67'};
+const s={patient_code:'FAKE001',encounter_id:'fake_enc',encounter_match_status:'matched',is_within_encounter:'1',surgery_date:'2026-05-15'};
+const result=(rows,col)=>rows.find(r=>r.column===col);
+describe('đối chiếu hành chánh',()=>{
+ it('đọc CSV/TSV có dấu phân cách và xuống dòng trong ô',()=>{
+   expect(readGrid('a,b\r\n"x,y","a\nb"',',').rows[0]).toEqual({a:'x,y',b:'a\nb'});
+   expect(()=>readGrid('a,a\n1,2',',')).toThrow();
+   expect(()=>readGrid('a,b\n"x',',')).toThrow();
+ });
+ it('ngày hợp lệ, không tự sửa ngày sai',()=>{
+   expect(isoDay('29/02/2024')).toBe('2024-02-29');
+   expect(isoDay('31/02/2026')).toBe('');
+   expect(isoDay('08:30 12/05/2026')).toBe('2026-05-12');
+ });
+ it('đúng Mã BN và ngày vào, so từng biến, không sửa nguồn',()=>{
+   const rows=compareAdmin(input,p,[e],[s]);
+   expect(result(rows,'ngay_sinh').status).toBe('Khớp với kho');
+   expect(result(rows,'can_nang').status).toBe('Sai khác');
+   expect(result(rows,'ngay_pt_thuc').next).toBe('2026-05-15');
+   expect(input.rows[0].can_nang).toBe('65');
+ });
+ it('không chọn đợt khác ngày, trùng ngày, hoặc đợt cần duyệt',()=>{
+   for(const encounters of [[{...e,admission_date:'2026-05-11'}],[e,{...e,encounter_id:'other'}],[{...e,needs_manual_review:'1'}]]) {
+     const r=compareAdmin(input,p,encounters,[s]);
+     expect(r.every(x=>x.status==='Cần kiểm tra đợt/nguồn'&&!x.next)).toBe(true);
+   }
+ });
+ it('không tự chọn ca mổ khi nhiều ca hoặc khác bệnh nhân',()=>{
+   const a=compareAdmin(input,p,[e],[s,{...s,surgery_date:'2026-05-14'}]);
+   expect(result(a,'ngay_pt_thuc').status).toBe('Cần kiểm tra đợt/nguồn');
+   const b=compareAdmin(input,p,[e],[{...s,patient_code:'FAKE002'}]);
+   expect(result(b,'ngay_pt_thuc').status).toBe('Thiếu nguồn kho');
+ });
+ it('phân biệt thiếu nguồn và không biến ô trống thành khớp',()=>{
+   const r=compareAdmin(input,[],[e],[]);
+   expect(result(r,'ngay_sinh').status).toBe('Cần kiểm tra đợt/nguồn');
+   expect(result(r,'ngay_pt_thuc').status).toBe('Thiếu nguồn kho');
+ });
+ it('chặn công thức CSV',()=>expect(reportCsv([{old:'=1+1'}],'run-fake')).toContain("\"'=1+1\""));
+});

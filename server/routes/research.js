@@ -36,6 +36,7 @@ const { redactCsvTable, isSensitiveColumn } = require('../research/export_utils'
 const dataDictionary = require('../research/data_dictionary');
 const auditSample = require('../research/audit_sample');
 const liveAudit = require('../research/live_audit');
+const { readAdminSources, validateAdminCodes } = require('../research/admin_reconciliation');
 const { ARCHIVE_ID, EXPORT_SENSITIVE_COLUMNS, MAX_TABLE_ROWS, TABLES, archiveDir, archiveRunsDir, archiveSourcePath, cohortPath, ensureArchiveStore, nowIso, runsDir, todayDateInput } = require('../research/store_paths');
 const { patientCode, readCsvTable, writeCsv, writeCsvUnion } = require('../research/table_io');
 const { appendSecurityAudit } = require('../services/security_audit');
@@ -122,6 +123,30 @@ function auditError(res, err) {
   if (!err.status) console.error('[RESEARCH][AUDIT][ERROR]', err.message);
   return res.status(err.status || 500).json({ status: 'error', message: err.status ? String(err.message) : 'Không xử lý được lượt kiểm tra. Hãy thử lại; nếu vẫn lỗi, xem nhật ký máy chủ.' });
 }
+
+// Chỉ đọc dữ liệu kho của Mã BN được yêu cầu; không gọi worker/EMR.
+router.post('/research/archive/admin-reconciliation', (req, res) => {
+  res.setHeader('Cache-Control','no-store');
+  try {
+    const { runId, runDir } = auditRunDir(req); // supervisor/admin + cờ định danh + audit
+    const codes = validateAdminCodes(req.body?.patientCodes);
+    const ensureReady = () => {
+      if ([...RESEARCH_SCOPE_LOCKS.keys()].some(k=>k==='archive'||k.startsWith('archive:')) || normalizeRunning('archive')) {
+        const err = new Error('Kho đang thu thập hoặc chuẩn hóa. Hãy đối chiếu sau khi tác vụ kết thúc.');
+        err.status=409; throw err;
+      }
+      const info=buildPipelineInfo(archiveDir(),runDir);
+      if (!info.exists || info.normalize?.status!=='complete' || info.normalize?.qa?.blocking>0 || info.normalize?.schema_outdated || info.fetch?.pending_normalize) {
+        const err=new Error('Kho chưa có bản chuẩn hóa hiện hành, toàn vẹn. Hãy kiểm tra chất lượng và chuẩn hóa trước.');
+        err.status=409; throw err;
+      }
+    };
+    ensureReady();
+    const data=readAdminSources(runDir,codes);
+    ensureReady();
+    return res.json({status:'ok',run_id:runId,...data});
+  } catch(err) { return auditError(res,err); }
+});
 
 // ── Đối chiếu tự động với EMR: chọn một đợt đã lấy đủ, lấy lại từ EMR vào thư mục riêng, so với kho ──
 // Mỗi lần chỉ một lượt; giữ khóa của kho gốc như Thu thập (cùng mở EMR, cùng ô "đang chạy" đầu trang).

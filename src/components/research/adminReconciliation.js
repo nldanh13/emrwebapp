@@ -1,0 +1,145 @@
+// Đối chiếu bản sao Excel với bảng chuẩn hóa; không sửa dữ liệu nguồn.
+const value = v => String(v ?? '').trim();
+export const MAX_CASES = 200;
+
+// CSV/TSV có dấu ngoặc kép, dấu phân cách và xuống dòng trong ô.
+export function readGrid(raw, delimiter = '\t', limit = 250000) {
+  const s = String(raw ?? '').replace(/^\uFEFF/, '');
+  const lines = [];
+  let row = [], field = '', quoted = false, closed = false;
+  const finishField = () => { row.push(field); field = ''; closed = false; };
+  const finishRow = () => {
+    finishField();
+    if (row.some(v => value(v))) lines.push(row);
+    if (lines.length > limit + 1) throw new Error('Bảng quá lớn. Hãy giảm số dòng.');
+    row = [];
+  };
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (quoted) {
+      if (ch === '"' && s[i+1] === '"') { field += '"'; i++; }
+      else if (ch === '"') { quoted = false; closed = true; }
+      else field += ch;
+    } else if (ch === delimiter) finishField();
+    else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && s[i+1] === '\n') i++;
+      finishRow();
+    } else if (closed) throw new Error('Dấu ngoặc kép không hợp lệ. Hãy sao chép lại bảng.');
+    else if (ch === '"' && field === '') quoted = true;
+    else if (ch === '"') throw new Error('Dấu ngoặc kép không hợp lệ.');
+    else field += ch;
+  }
+  if (quoted) throw new Error('Ô có dấu ngoặc kép chưa đóng.');
+  if (field || row.length || closed) finishRow();
+  const columns = (lines.shift() || []).map(value);
+  if (!columns.length || columns.some(x => !x) || new Set(columns).size !== columns.length)
+    throw new Error('Tên cột trống hoặc trùng. Hãy sao chép cả hàng tiêu đề.');
+  return { columns, rows: lines.map((r, i) => {
+    if (r.length > columns.length) throw new Error('Dòng ' + (i+2) + ' có nhiều ô hơn tiêu đề.');
+    return Object.fromEntries(columns.map((key, j) => [key, r[j] ?? '']));
+  }) };
+}
+
+export function isoDay(v) {
+  const s = value(v);
+  let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?$/);
+  let y, mo, d;
+  if (m) [, y, mo, d] = m.map(Number);
+  else {
+    m = s.match(/^(?:\d{1,2}:\d{2}(?::\d{2})?\s+)?(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?$/);
+    if (!m) return '';
+    [, d, mo, y] = m.map(Number);
+  }
+  const date = new Date(Date.UTC(y, mo-1, d));
+  return y >= 1900 && date.getUTCFullYear() === y && date.getUTCMonth() === mo-1 && date.getUTCDate() === d
+    ? [y, String(mo).padStart(2,'0'), String(d).padStart(2,'0')].join('-') : '';
+}
+
+const normText = v => value(v).normalize('NFC').replace(/\s+/g,' ').toLocaleLowerCase('vi');
+const normNum = v => /^-?\d+(?:[.,]\d+)?$/.test(value(v)) ? String(Number(value(v).replace(',','.'))) : '';
+const days = (a,b) => isoDay(a) && isoDay(b) && isoDay(b)>=isoDay(a)
+  ? String((Date.parse(isoDay(b))-Date.parse(isoDay(a)))/86400000) : '';
+const groups = (rows, key) => {
+  const map = new Map();
+  for (const row of rows) { const k = value(row[key]); if (k) { if (!map.has(k)) map.set(k, []); map.get(k).push(row); } }
+  return map;
+};
+
+export function researchInput(raw) {
+  const t = readGrid(raw, '\t', MAX_CASES);
+  if (!t.columns.includes('patient_code') || !t.columns.includes('ngay_nhap_vien'))
+    throw new Error('Cần cột patient_code và ngay_nhap_vien.');
+  if (!t.rows.length) throw new Error('Chưa có dòng người bệnh.');
+  return t;
+}
+
+const fields = [
+  ['ngay_sinh','Ngày sinh','patients.birth_date',r=>r.p.birth_date,isoDay],
+  ['gioi_tinh','Giới tính','patients.sex',r=>r.p.sex,normText],
+  ['dia_chi','Địa chỉ','patients.address',r=>r.p.address,normText],
+  ['ngay_nhap_vien','Ngày vào viện','encounters.admission_date',r=>r.e.admission_date,isoDay],
+  ['ngay_ra_vien_emr','Ngày ra viện','encounters.discharge_date',r=>r.e.discharge_date,isoDay],
+  ['can_nang','Cân nặng vào viện (kg)','encounters.admission_weight_kg',r=>r.e.admission_weight_kg,normNum],
+  ['chieu_cao','Chiều cao vào viện (cm)','encounters.admission_height_cm',r=>r.e.admission_height_cm,normNum],
+  ['chan_doan','Chẩn đoán (so văn bản, không đánh giá tương đương lâm sàng)','encounters.diagnosis_raw',r=>r.e.diagnosis_raw,normText],
+  ['tg_nam_vien','Số ngày điều trị theo EMR','encounters.treatment_duration',r=>r.e.treatment_duration,normNum],
+  ['ngay_pt_thuc','Ngày phẫu thuật thực tế','surgery_results.surgery_date',r=>r.s.surgery_date || r.s.surgery_datetime,isoDay],
+  ['pp_pt_thuc','Phương pháp phẫu thuật','surgery_results.surgery_method',r=>r.s.surgery_method,normText],
+  ['vo_cam_thuc','Phương pháp vô cảm','surgery_results.anesthesia_method',r=>r.s.anesthesia_method,normText],
+  ['ngay_nam_vien_truoc_mo','Số ngày lịch trước mổ','tính từ ngày vào và ngày mổ',r=>days(r.e.admission_date,r.s.surgery_date || r.s.surgery_datetime),normNum],
+  ['ngay_namvien_truocmo','Số ngày lịch trước mổ (cột bổ sung)','tính từ ngày vào và ngày mổ',r=>days(r.e.admission_date,r.s.surgery_date || r.s.surgery_datetime),normNum],
+];
+export const unsupported = ['sex','nghe_nghiep','hoc_van','hoc_van_code','dan_toc','dan_toc_code','ngay_pt_du_kien','bmi','tg_pt','chan_doan_code','Phan_loai_chan_doan','Loai_PT_code','loai_pt','vung_pt_code','vung_pt','pp_pt','vo_cam','mat_mau','truyen_mau'];
+
+export function compareAdmin(input, patients, encounters, surgeries) {
+  const pMap=groups(patients,'patient_code'), eMap=groups(encounters,'patient_code'), sMap=groups(surgeries,'encounter_id');
+  const seen=new Set(), duplicates=new Set();
+  for (const row of input.rows) {
+    const key=value(row.patient_code)+'|'+isoDay(row.ngay_nhap_vien);
+    if (seen.has(key)) duplicates.add(key);
+    seen.add(key);
+  }
+  const output=[];
+  for (const [i,row] of input.rows.entries()) {
+    const code=value(row.patient_code), date=isoDay(row.ngay_nhap_vien), key=code+'|'+date;
+    const matching=(eMap.get(code)||[]).filter(e=>date && isoDay(e.admission_date)===date);
+    const e=matching[0]||{};
+    const reviewFlag=value(e.needs_manual_review).toLowerCase();
+    const issue=!/^[A-Za-z0-9._-]{1,64}$/.test(code)||!date ? 'Khóa Excel không hợp lệ'
+      : duplicates.has(key) ? 'Trùng khóa trong Excel'
+      : !matching.length ? 'Không tìm thấy đợt đúng ngày vào'
+      : matching.length!==1 ? 'Nhiều đợt cùng ngày vào'
+      : !value(e.encounter_id)||!/^(|0|false)$/.test(reviewFlag) ? 'Đợt chưa đủ căn cứ xác minh'
+      : '';
+    const people=pMap.get(code)||[];
+    const p=people.length===1?people[0]:{};
+    const candidates=(sMap.get(value(e.encounter_id))||[]).filter(s=>value(s.patient_code)===code);
+    // Không chọn ca theo ngày mổ Excel (chính ngày này cần kiểm lại).
+    const eligible=candidates.filter(s=>value(s.encounter_match_status)==='matched' && /^(1|true)$/.test(value(s.is_within_encounter).toLowerCase()));
+    const s=candidates.length===1 && eligible.length===1?eligible[0]:{};
+    const ctx={p,e,s};
+    for (const [col,label,source,get,normalize] of fields) {
+      if (!input.columns.includes(col)) continue;
+      const old=value(row[col]), next=issue?'':value(get(ctx));
+      const usesS=source.startsWith('surgery_results')||source.startsWith('tính');
+      const detail=issue || (source.startsWith('patients')&&people.length!==1?'Thiếu hoặc trùng hồ sơ người bệnh':'')
+        || (usesS&&candidates.length>1?'Có nhiều PT/TT, cần xác định ca mổ chính':'')
+        || (usesS&&candidates.length===1&&eligible.length!==1?'Ca PT/TT chưa ghép chắc chắn':'');
+      const a=normalize(old), b=normalize(next);
+      const status=detail?'Cần kiểm tra đợt/nguồn':!next?'Thiếu nguồn kho':!old?'Thiếu Excel':!a||!b?'Cần kiểm tra định dạng':a===b?'Khớp với kho':'Sai khác';
+      output.push({row:i+2,patient_code:code,admission:date,encounter_id:issue?'':value(e.encounter_id),column:col,label,old,next,source,status,note:detail});
+    }
+  }
+  return output;
+}
+
+// Chặn công thức CSV độc hại khi người dùng mở bằng Excel; không ghi đè bản gốc.
+const csvCell = v => {
+  let s=String(v??'');
+  if (/^[\s]*[=+\-@]/.test(s)||/^[\t\r\n]/.test(s)) s="'"+s;
+  return '"'+s.replace(/"/g,'""')+'"';
+};
+export function reportCsv(rows,runId) {
+  const keys=['row','patient_code','admission','encounter_id','column','label','old','next','source','status','note'];
+  return '\uFEFF'+[...[[...keys,'run_id']],...rows.map(r=>[...keys.map(k=>r[k]),runId])].map(r=>r.map(csvCell).join(',')).join('\r\n');
+}

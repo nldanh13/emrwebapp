@@ -1,0 +1,46 @@
+'use strict';
+const fs=require('fs');
+const path=require('path');
+const {readCsvFileRows}=require('./csv_reader');
+const FIELDS={
+ patients:['patient_code','birth_date','sex','address'],
+ encounters:['patient_code','encounter_id','admission_date','discharge_date','needs_manual_review','admission_weight_kg','admission_height_cm','diagnosis_raw','treatment_duration'],
+ surgeries:['patient_code','encounter_id','encounter_match_status','is_within_encounter','surgery_date','surgery_datetime','surgery_method','anesthesia_method'],
+};
+const FILES={patients:'patients.csv',encounters:'encounters.csv',surgeries:'surgery_results.csv'};
+function fail(message,status=400){const e=new Error(message);e.status=status;throw e;}
+function validateAdminCodes(values){
+ if(!Array.isArray(values)||!values.length||values.length>200||values.some(v=>typeof v!=='string'||!/^[A-Za-z0-9._-]{1,64}$/.test(v))) fail('Cần danh sách từ 1 đến 200 Mã BN hợp lệ.');
+ return new Set(values);
+}
+function snapshot(dir){
+ return [...Object.values(FILES),'normalize_state.json','manifest.json'].map(name=>{
+   const p=path.join(dir,name);
+   if(!fs.existsSync(p)) fail('Kho thiếu bảng hoặc trạng thái chuẩn hóa. Hãy chuẩn hóa trước.',409);
+   const s=fs.statSync(p);
+   if(!s.isFile()||s.size>16*1024*1024) fail('Bảng kho quá lớn hoặc không hợp lệ để đối chiếu theo lô.',409);
+   return [name,s.size,s.mtimeMs,s.ctimeMs,s.ino].join('|');
+ }).join('\n');
+}
+function readAdminSources(dir,codes){
+ const start=snapshot(dir), result={};let payloadSize=0;
+ for(const [table,cols] of Object.entries(FIELDS)){
+   const rows=[];
+   let headerSeen=false;
+   readCsvFileRows(path.join(dir,FILES[table]),Number.MAX_SAFE_INTEGER,{
+     onHeader(header){headerSeen=true;if(cols.some(c=>!header.includes(c))) fail('Bảng kho thiếu cột cần thiết. Hãy chuẩn hóa lại.',409);},
+     onRow(row){
+       if(!codes.has(String(row.patient_code||'').trim()))return;
+       const selected=Object.fromEntries(cols.map(c=>[c,row[c]??'']));
+       payloadSize+=JSON.stringify(selected).length;
+       if(rows.length>=5000||payloadSize>4*1024*1024)fail('Có quá nhiều kết quả. Hãy chia danh sách thành lô nhỏ hơn.',409);
+       rows.push(selected);
+     },
+   });
+   if(!headerSeen)fail('Bảng kho không có tiêu đề. Hãy chuẩn hóa lại.',409);
+   result[table]=rows;
+ }
+ if(snapshot(dir)!==start)fail('Kho thay đổi trong lúc đọc. Hãy đối chiếu lại sau khi chuẩn hóa.',409);
+ return result;
+}
+module.exports={validateAdminCodes,readAdminSources,FIELDS};
