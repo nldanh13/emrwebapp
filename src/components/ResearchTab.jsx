@@ -21,6 +21,7 @@ import { buildGeneralOverviewModel, summarizeStatusRows } from './research/resea
 import { ModeButton, SectionHead, SideItem, StatBadge, actionBtn, inp } from './research/researchUi.jsx';
 import { CollectionWorkspace } from './research/CollectionWorkspace.jsx';
 import { PatientLookupView } from './research/PatientLookupView.jsx';
+import { AdminReconciliationView } from './research/AdminReconciliationView.jsx';
 import { GeneralOverviewView } from './research/GeneralOverviewView.jsx';
 import { CreateStudyView } from './research/CreateStudyView.jsx';
 import { StudyStatsView } from './research/StudyStatsView.jsx';
@@ -909,6 +910,7 @@ export default function ResearchTab({ toast, active: tabActive = true, onRunning
     ['update', 'Thu thập dữ liệu', 'Quét danh sách, lấy dữ liệu và theo dõi tiến độ'],
     ['overview', 'Dữ liệu tổng quát', 'Số liệu tổng hợp và chất lượng dữ liệu'],
     ['patient', 'Tra cứu người bệnh', 'Xem toàn bộ các lần điều trị của một người bệnh'],
+    ['reconcile', 'Đối chiếu hành chánh', 'So sánh bảng Excel với dữ liệu đã chuẩn hóa'],
   ];
   // Nghiên cứu riêng chỉ thêm/bớt biến trên dữ liệu lấy từ kho: không thu thập, không phiếu nhập tay
   // (tránh ảnh hưởng kho dùng chung).
@@ -939,6 +941,7 @@ export default function ResearchTab({ toast, active: tabActive = true, onRunning
       onNormalize={runNormalizeArchive}
       normalizeBusy={normalizeRequest.status === 'starting' || serverRunning.items.some(item => item.lane === 'normalize' && item.scope === 'archive')}
     />;
+    if (archiveMode === 'reconcile') return null;
     if (archiveMode === 'patient') return <PatientLookupView {...{
       identifiedAccess, identifiedLocked, loadPatientHistory, patientHistory,
       patientHistoryError, patientHistoryLoading, patientHistoryMeta, patientQuery, setPatientQuery, studies,
@@ -1095,6 +1098,7 @@ export default function ResearchTab({ toast, active: tabActive = true, onRunning
               </div>
             )}
             {renderWorkspace()}
+            <AdminReconciliationView runId={archive?.latest_run?.id || ''} visible={isArchive && archiveMode === 'reconcile'} />
           </div>
         </div>
       </div>
