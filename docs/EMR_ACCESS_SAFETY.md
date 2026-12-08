@@ -37,3 +37,6 @@ Nếu EMR trả 429/503, cần kiểm tra lý do, hạn chế các tác vụ đ�
 2. Điều tiết chung Selenium + cầu nối đa máy với ngân sách do CNTT xác nhận.
 3. Chia sẻ bản danh sách nội trú theo phạm vi giữa các lô cùng đợt (tránh quét lại cho mỗi lô).
 4. So sánh trạng thái EMR trước khi nhập, và xác minh thao tác ghi đã thành công trước khi thử lại sau timeout.
+
+## Chờ hồ sơ chi tiết Selenium
+Riêng mở hồ sơ bằng tên trong `main_worker.py`: timeout tải 60 giây, không gọi window.stop/reload khi timeout. Kiểm tra DOM tối đa 60 giây mỗi bước, mỗi giây, chờ đúng mã BN và hai snapshot không loading; bảng Y lệnh cần có dòng hoặc thông báo rỗng rõ ràng. Không chấp nhận mã chỉ xuất hiện trong danh sách hoặc trường khác. Click tab một lần; không retry click sau timeout. Ca không xác minh được bị bỏ qua, quay lại danh sách tối đa một lần; nếu không khôi phục được thì dừng phần còn lại. Không tăng giới hạn truy cập HTTP, không đổi session hay worker ghi. Các selector nhận diện mã cần xác nhận trên EMR thực tế bằng một ca được phép. Timeout driver cấp lệnh có thể làm thời gian thực vượt deadline nhỏ; deadline không bảo đảm cứng nếu ChromeDriver treo.
