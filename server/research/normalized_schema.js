@@ -61,7 +61,8 @@ const { CONSULT_COLUMNS } = require('./consult_summary');
 // lấy làm giờ ra viện; dòng "Ngưng y lệnh thuốc tiêm truyền" không còn thành thuốc tên "tiêm".
 // v44: analysis_ready thêm Sổ biên bản hội chẩn của đợt (cột consult_*): số lần, thời gian đầu/cuối và
 //      các ô của SBBHC đã hoàn tất, nhiều phiếu nối " | "; nguồn hchanh_consult.csv (phần tùy chọn Hội chẩn).
-const NORMALIZED_SCHEMA_VERSION = 44;
+// v45: phân biệt mâu thuẫn ngày ra với khóa nhập viện; giữ và khử lặp cờ QA.
+const NORMALIZED_SCHEMA_VERSION = 45;
 
 const NORMALIZED_COLUMNS = {
   patients: [

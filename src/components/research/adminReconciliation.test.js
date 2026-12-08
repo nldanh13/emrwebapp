@@ -117,3 +117,15 @@ describe('chỉ đối chiếu phẫu thuật thực tế đã hoàn tất',()=>
    expect(result(r,'ngay_pt_thuc').next).toBe('');
  });
 });
+it('không tự lấy lại ca đã có profile thiếu sinh hiệu, ca còn QA, hoặc nhóm phẫu thuật đã có nguồn',()=>{
+ const data=researchInput('patient_code\tngay_nhap_vien\tcan_nang\tngay_pt_thuc\nFAKE001\t12/05/2026\t65\t15/05/2026');
+ const got={...e,source_status:'initial+hchanh_profile+hchanh_discharge',admission_weight_kg:''};
+ const r=compareAdmin(data,p,[got],[s]);
+ expect(planAdminMissing(data,r,[got],{},[s]).targets).toHaveLength(0);
+ expect(planAdminMissing(data,r,[got],{},[s]).local).toEqual([2]);
+ expect(planAdminMissing(data,r,[got],{},[s],['profile']).targets).toHaveLength(0);
+ const reviewed={...e,needs_manual_review:'encounter_discharge_conflict'};
+ expect(planAdminMissing(data,compareAdmin(data,p,[reviewed],[]),[reviewed]).local).toEqual([2]);
+ const noSurg=compareAdmin(data,p,[got],[]);
+ expect(planAdminMissing(data,noSurg,[got],{},[],['surgery']).targets).toHaveLength(1);
+});

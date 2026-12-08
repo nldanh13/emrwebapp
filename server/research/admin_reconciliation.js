@@ -7,7 +7,7 @@ const {createHash}=require('crypto');
 const {researchHchanhMeta}=require('./research_source');
 const FIELDS={
  patients:['patient_code','birth_date','sex','address'],
- encounters:['patient_code','encounter_id','research_code','admission_date','discharge_date','needs_manual_review','admission_weight_kg','admission_height_cm','diagnosis_raw','treatment_duration'],
+ encounters:['patient_code','encounter_id','research_code','source_status','admission_date','discharge_date','needs_manual_review','admission_weight_kg','admission_height_cm','diagnosis_raw','treatment_duration'],
  surgeries:['surgery_id','surgery_name','status','patient_code','encounter_id','encounter_match_status','is_within_encounter','surgery_date','surgery_datetime','surgery_method','anesthesia_method'],
 };
 const FILES={patients:'patients.csv',encounters:'encounters.csv',surgeries:'surgery_results.csv'};
@@ -81,12 +81,19 @@ function selectAdminFetchCases(targets,encounters,sourceRows,runId){
  return out;
 }
 // Chế độ toàn bộ: kiểm tra từng khóa, giữ ca đủ căn cứ và trả lại ca bị loại.
-function planAdminFetchCases(targets,encounters,sourceRows,runId){
+function planAdminFetchCases(targets,encounters,sourceRows,runId,{parts=[],surgeries=[],progress={}}={}){
  const candidates=[], rejected=[];
  for(const t of targets){
    try{
      const [c]=selectAdminFetchCases([t],encounters,sourceRows,runId);
-     candidates.push({target:t,c,key:researchHchanhMeta(c.rows[0],runId).source_key});
+     const key=researchHchanhMeta(c.rows[0],runId).source_key;
+     const enc=encounters.find(e=>e.patient_code===t.patient_code&&e.encounter_id===t.encounter_id);
+     const flags=String(enc?.needs_manual_review||'').trim();
+     if(flags&&!/^(0|false)$/i.test(flags))fail('Đợt còn cờ cần xác minh; xử lý kho trước khi đọc lại EMR.',409);
+     const have=new Set(String(enc?.source_status||'').split('+'));
+     const entry=progress[key]||{};
+     if(parts.some(p=>have.has('hchanh_'+p)||(p==='surgery'&&surgeries.some(s=>s.patient_code===t.patient_code))||entry.file_status?.[p]||(Array.isArray(entry.files)&&entry.files.includes(p))))fail('Nhóm được chọn đã có nguồn hoặc đã từng thu thập; kiểm tra tại kho hoặc lấy lại thủ công có chủ đích.',409);
+     candidates.push({target:t,c,key});
    }catch(err){
      if(err.status!==409)throw err;
      rejected.push({encounter_id:t.encounter_id,reason:err.message});

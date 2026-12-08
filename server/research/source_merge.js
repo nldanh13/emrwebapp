@@ -90,6 +90,17 @@ function withoutDischarge(row) {
 
 function buildVerifiedStayIndex(profileRows = [], dischargeRows = []) {
   const byResearchKey = new Map();
+  // Cùng thời điểm nhập viện thực tế nhưng khác ngày ra: giữ dấu vết mâu thuẫn,
+  // không dùng ngày ra làm căn cứ tách thành hai đợt. Chỉ xét mốc nhập viện rõ ràng.
+  const dischargeByAdmission = new Map();
+  const recordDischarge = row => {
+    const code=normalizedIdentity(patientCode(row));
+    const admission=rowAdmissionTime(row), discharge=rowDischargeTime(row);
+    if(!code||!admission||!discharge||dischargeBeforeAdmission(row)||!firstNonEmpty(row,['Ngày vào viện','Ngay vao vien','admission_date']))return;
+    const key=code+'|'+admission;
+    if(!dischargeByAdmission.has(key))dischargeByAdmission.set(key,new Set());
+    dischargeByAdmission.get(key).add(discharge.slice(0,10));
+  };
   const touch = row => {
     const code = normalizedIdentity(patientCode(row));
     const researchKey = normalizedIdentity(firstNonEmpty(row, ['Research key', 'research_key']));
@@ -104,6 +115,7 @@ function buildVerifiedStayIndex(profileRows = [], dischargeRows = []) {
   // khi trang ra viện chưa có ngày; dữ liệu ngày ra từ discharge vẫn được ưu tiên bên dưới.
   for (const row of profileRows || []) {
     if (dischargeBeforeAdmission(row)) row = withoutDischarge(row);
+    recordDischarge(row);
     const bucket = touch(row);
     if (!bucket) continue;
     const admission = rowAdmissionTime(row);
@@ -114,6 +126,7 @@ function buildVerifiedStayIndex(profileRows = [], dischargeRows = []) {
   // Discharge là nguồn ưu tiên cho ngày ra thực tế nếu worker đã đọc được.
   for (const row of dischargeRows || []) {
     if (dischargeBeforeAdmission(row)) continue;
+    recordDischarge(row);
     const bucket = touch(row);
     if (!bucket) continue;
     const discharge = rowDischargeTime(row);
@@ -138,7 +151,7 @@ function buildVerifiedStayIndex(profileRows = [], dischargeRows = []) {
     if (!bucket.admission || !bucket.discharge) continue;
     const key = verifiedStayKey(bucket.code, bucket.admission, bucket.discharge);
     if (!key) continue;
-    const stay = { key, patient_code: bucket.code, admission: bucket.admission, discharge: bucket.discharge };
+    const stay = { key, patient_code: bucket.code, admission: bucket.admission, discharge: bucket.discharge, dischargeConflict:(dischargeByAdmission.get(bucket.code+'|'+bucket.admission)?.size||0)>1 };
     direct.set(`${bucket.code}|${bucket.researchKey}`, stay);
     const list = byPatient.get(bucket.code) || [];
     if (!list.some(item => item.key === key)) list.push(stay);
@@ -197,6 +210,7 @@ function canonicalizeRowToVerifiedStay(row, verifiedIndex) {
   if (!out.__source_admission_raw) out.__source_admission_raw = rowAdmissionTime(row) || '';
   if (!out.__source_discharge_raw) out.__source_discharge_raw = rowDischargeTime(row) || '';
   out.__verified_stay_key = stay.key;
+  if(stay.dischargeConflict) out.__needs_manual_review=appendManualReview(out,'encounter_discharge_conflict').__needs_manual_review;
   // Chỉ sửa bản làm việc trong bộ chuẩn hóa; file raw không bị đụng tới.
   // Ghi vào mọi alias thời gian thường dùng để context/encounter không đọc lại mốc chuyển khoa cũ.
   out['T/G vào'] = stay.admission;
@@ -311,6 +325,9 @@ function mergeSameStayRows(base, patch) {
     const b = String(patch?.[field] ?? '').trim();
     if (a && b) out[field] = pickTimeValue(a, b, false);
   }
+  // Không làm mất cờ của bản còn lại khi gộp khoảng/chuyển khoa.
+  const flags=[base?.__needs_manual_review,base?.needs_manual_review,patch?.__needs_manual_review,patch?.needs_manual_review].filter(Boolean).join(';').split(';').map(x=>x.trim()).filter(Boolean);
+  if(flags.length)out.__needs_manual_review=[...new Set(flags)].join('; ');
   return out;
 }
 
@@ -604,7 +621,14 @@ function combineEncounterSources({ initialRows = [], deepRows = [], patientRows 
 
     const verifiedA = String(row?.__verified_stay_key || '').trim();
     const verifiedB = String(existing?.__verified_stay_key || '').trim();
-    if (verifiedA && verifiedB) return verifiedA === verifiedB;
+    if (verifiedA && verifiedB) {
+      if(verifiedA===verifiedB)return true;
+      // Hai khoảng đã đọc từ hành chánh cùng Mã BN và giờ nhập viện chính xác,
+      // khác ngày ra: cùng ứng viên đợt, nhưng không xác nhận ngày ra.
+      const a=rowAdmissionTime(row),b=rowAdmissionTime(existing);
+      const ea=normalizedIdentity(rowExistingEncounterId(row)),eb=normalizedIdentity(rowExistingEncounterId(existing));
+      return Boolean(a&&a===b&&/\d{1,2}:\d{2}/.test(a)&&!(ea&&eb&&ea!==eb));
+    }
 
     // encounter_id ở đây là khóa nội bộ do pipeline tạo từ Mã BN + thời điểm vào.
     // Không đọc/so Mã điều trị, Mã nội trú hay Mã vào viện từ nguồn.

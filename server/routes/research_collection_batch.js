@@ -222,7 +222,7 @@ async function handleBatch(req, res, studyIdParam = '', adminOnly = false) {
     }
     const adminSource=admin?readAdminSources(sc.runDir,new Set(admin.codes)):null;
     if(admin&&adminSource.source_version!==req.body.sourceVersion)return res.status(409).json({status:'error',message:'Nguồn đã đổi. Hãy đối chiếu lại trước khi lấy bổ sung.'});
-    const plan=admin?.allMissing?planAdminFetchCases(admin.targets,adminSource.encounters,sc.sourceRows,sc.runId):null;
+    const plan=admin?.allMissing?planAdminFetchCases(admin.targets,adminSource.encounters,sc.sourceRows,sc.runId,{parts:admin.parts,surgeries:adminSource.surgeries,progress:readJsonSafe(path.join(sc.runDir,'hchanh_auto_progress.json'),{})||{}}):null;
     const cases = plan?plan.cases:admin ? selectAdminFetchCases(admin.targets,adminSource.encounters,sc.sourceRows,sc.runId) : [];
     let missingCount = plan?.rejected.length||0;
     for (const code of admin ? [] : patientCodes) {
