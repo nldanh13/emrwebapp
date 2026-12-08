@@ -64,3 +64,17 @@ def test_form_never_appears_returns_empty_after_timeout():
     out = core._read_admission_vitals_fields(driver, MAPPING, timeout=0.5, poll_interval=0.05)
     assert set(out.values()) == {""}
     assert time.time() - started < 2
+
+
+def test_waits_for_existing_weight_and_height_after_other_field_filled():
+    class PartialForm:
+        def __init__(self):
+            self.calls = 0
+        def execute_script(self, script, ids):
+            self.calls += 1
+            return {"present": 3, "values": {"txtMach": "80", "txtCanNang": "65" if self.calls > 1 else "", "txtChieuCao": "170" if self.calls > 1 else ""}}
+    driver = PartialForm()
+    out = core._read_admission_vitals_fields(driver, MAPPING, timeout=0.5, fill_grace=0.3, poll_interval=0.05)
+    assert out["can_nang_vao_vien"] == "65"
+    assert out["chieu_cao_vao_vien"] == "170"
+    assert driver.calls == 2

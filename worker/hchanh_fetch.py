@@ -2181,14 +2181,23 @@ def _read_admission_vitals_fields(driver: Any, mapping: Dict[str, str], timeout:
     """
     ids = list(mapping.values())
     script = """
-        const out = {}; let present = 0;
-        for (const id of arguments[0]) {
-          const el = document.getElementById(id);
-          if (!el) continue;
-          present += 1;
-          out[id] = String(el.value || el.textContent || '').trim();
+        // Chỉ đọc DOM đã tải, không navigation/request thêm. Phiếu có thể ở iframe
+        // cùng origin. Nếu nhiều document có ô sinh hiệu, không trộn giữa các phiếu.
+        const ids = arguments[0], docs = [document], matches = [];
+        for (const frame of Array.from(document.querySelectorAll('iframe')).slice(0, 8)) {
+          try { if (frame.contentDocument && !docs.includes(frame.contentDocument)) docs.push(frame.contentDocument); } catch (_) {}
         }
-        return {present: present, values: out};
+        for (const doc of docs) {
+          const out = {}; let present = 0;
+          for (const id of ids) {
+            const el = doc.getElementById(id);
+            if (!el) continue;
+            present += 1;
+            out[id] = String(('value' in el ? el.value : el.textContent) ?? '').trim();
+          }
+          if (present) matches.push({present:present,values:out});
+        }
+        return matches.length === 1 ? matches[0] : {present:0,values:{}};
     """
 
     def read_once() -> Tuple[int, Dict[str, str]]:
@@ -2206,11 +2215,16 @@ def _read_admission_vitals_fields(driver: Any, mapping: Dict[str, str], timeout:
     while not present and time.time() < deadline:
         time.sleep(max(0.05, float(poll_interval)))
         present, vals = read_once()
-    if present and not any(vals.values()):
+    # Một ô đã điền không chứng minh cân nặng/chiều cao đã điền xong.
+    # Chờ bổ sung tối đa grace hiện có nếu ô tồn tại nhưng chưa có value.
+    if present and any(not v for v in vals.values()):
         grace_end = time.time() + max(0.0, float(fill_grace))
-        while time.time() < grace_end and not any(vals.values()):
+        while time.time() < grace_end and any(not v for v in vals.values()):
             time.sleep(max(0.05, float(poll_interval)))
-            _, vals = read_once()
+            present, vals = read_once()
+            if not present:
+                vals = {}
+                break
     return {key: vals.get(field_id, "") for key, field_id in mapping.items()}
 
 
@@ -2387,7 +2401,7 @@ def _read_research_admission_vitals_by_click(
             if out[key]:
                 found += 1
 
-        out["_admission_vitals_status"] = "ok" if found else "empty"
+        out["_admission_vitals_status"] = "ok" if found == len(mapping) else ("partial" if found else "empty")
         print(
             f"LOG [research-admission] {ma_bn}: "
             f"sinh_hieu_vao_vien={found}/7"

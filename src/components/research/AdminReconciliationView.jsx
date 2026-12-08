@@ -5,7 +5,7 @@ import { Btn, Spinner } from '../shared.jsx';
 import { inp } from './researchUi.jsx';
 import { saveBlob } from './researchFormat.js';
 import { useUnsavedChangesGuard } from '../../hooks/useTabActivity.js';
-import { researchInput, compareAdmin, reportCsv, unsupported, isoDay, decisionKey, canApplyAdmin, planAdminMissing, isCompletedAdminSurgery, isAdminFetchIssue } from './adminReconciliation.js';
+import { researchInput, compareAdmin, reportCsv, unsupported, isoDay, decisionKey, canApplyAdmin, planAdminMissing, isCompletedAdminSurgery } from './adminReconciliation.js';
 import { reviewedWorkbook } from './adminReconciliationWorkbook.js';
 
 const MAX_FETCH=10;
@@ -37,7 +37,7 @@ export function AdminReconciliationView({ runId, visible, running=false }) {
  const guard=useRef(false);
  useUnsavedChangesGuard(Boolean(raw || report));
  const rows=useMemo(()=>report?compareAdmin(report.input,report.data.patients,report.data.encounters,report.data.surgeries,choices):[],[report,choices]);
- const allPlan=useMemo(()=>report?planAdminMissing(report.input,rows,report.data.encounters,choices):{targets:[],blocked:[],manual:[]},[report,rows,choices]);
+ const allPlan=useMemo(()=>report?planAdminMissing(report.input,rows,report.data.encounters,choices,report.data.surgeries,parts):{targets:[],blocked:[],manual:[],local:[]},[report,rows,choices,parts]);
  const sourceStale=Boolean(report&&(needsRefresh||report.runId!==runId||running));
  const disabled=busy||sourceStale;
  useEffect(()=>{if(running&&report)setNeedsRefresh(true);},[running,report]);
@@ -78,7 +78,7 @@ export function AdminReconciliationView({ runId, visible, running=false }) {
  };
  const addBatch=()=>{
    const seen=new Set(),next=[];
-   for(const n of [...queued,...new Set(rows.filter(isAdminFetchIssue).map(r=>r.row))]){
+   for(const n of [...queued,...allPlan.targets.map(t=>t.row)]){
      const e=getEncounter(n);if(!validEncounter(e)||seen.has(e.patient_code))continue;
      seen.add(e.patient_code);next.push(n);if(next.length===MAX_FETCH)break;
    }
@@ -91,10 +91,10 @@ export function AdminReconciliationView({ runId, visible, running=false }) {
    setQueued(prev=>[...prev,caseRow]);
  };
  const fetchBatch=async(allMissing=false)=>{
-   const requestedParts=allMissing?PARTS.map(p=>p[0]):parts;
+   const requestedParts=parts;
    if(guard.current||disabled||!(allMissing?allPlan.targets.length:queued.length)||!requestedParts.length)return;
    const targets=allMissing?allPlan.targets.map(({patient_code,encounter_id})=>({patient_code,encounter_id})):queued.map(n=>({patient_code:str(report.input.rows[n-2].patient_code),encounter_id:getEncounter(n)?.encounter_id||''}));
-   const excluded=allMissing?' '+allPlan.blocked.length+' dòng thiếu khóa và '+allPlan.manual.length+' dòng cần chọn ca sẽ không tự lấy.':'';
+   const excluded=allMissing?' '+allPlan.blocked.length+' dòng thiếu khóa và '+allPlan.manual.length+' dòng cần chọn ca, '+allPlan.local.length+' dòng cần xử lý nguồn/nhóm sẽ không tự lấy.':'';
    if(!window.confirm('Lấy lại '+targets.length+' đợt từ EMR ('+PARTS.filter(p=>requestedParts.includes(p[0])).map(p=>p[1]).join(', ')+')?'+excluded+' Máy chủ chạy tuần tự theo cơ chế hiện có; không sửa EMR.'))return;
    guard.current=true;setBusy(true);setError('');setNotice('');setRejected([]);setNeedsRefresh(true);
    try{
@@ -161,10 +161,11 @@ export function AdminReconciliationView({ runId, visible, running=false }) {
        <p style={{fontSize:FS.xs}}>Chọn bằng chứng từ đợt/ca đúng, không chọn theo tên người bệnh hoặc đoán từ ngày mổ Excel. Chỉ chọn ca Hoàn tất đã ghép chắc chắn; loại bản ghi Không mổ, không tự chọn trạng thái chưa rõ.</p>
        <h3 style={{fontSize:FS.md,margin:'12px 0 8px'}}>2. Lấy bổ sung từ EMR</h3>
        <div style={{padding:10,border:'1px solid '+C.border2,borderRadius:6,marginBottom:10}}>
-         <b>{allPlan.targets.length} đợt còn thiếu có thể lấy · {allPlan.blocked.length} dòng cần xác minh đợt · {allPlan.manual.length} dòng cần chọn nguồn/ca</b>
-         <p style={{fontSize:FS.xs}}>Lấy toàn bộ nhóm đủ khóa bằng một tác vụ, tối đa 200 đợt, đủ ba nhóm hành chánh. Không mở EMR song song; không tự lấy lại ca chỉ sai khác hoặc ca thiếu khóa. Các ca không đủ căn cứ sẽ cần xử lý riêng.</p>
+         <b>{allPlan.targets.length} đợt chưa có nguồn nhóm đã chọn · {allPlan.blocked.length} dòng cần xác minh đợt · {allPlan.local.length} dòng cần xử lý nguồn/nhóm · {allPlan.manual.length} dòng cần chọn ca</b>
+         <p style={{fontSize:FS.xs}}>Lấy các đợt chưa có nguồn của nhóm được tích bên dưới, tối đa 200. Nếu đã có một nhóm trong kho, hãy bỏ tích nhóm đó để lấy riêng nhóm thiếu. Ca đã lấy, còn cờ QA hoặc thiếu sinh hiệu trong hồ sơ nền cần xử lý nguồn tại kho, không tự đọc lại. Lô tay dùng khi cần xác minh lại có chủ đích.</p>
          <Btn variant="primary" disabled={disabled||!allPlan.targets.length} onClick={()=>fetchBatch(true)} style={{minHeight:40}}>Lấy toàn bộ {allPlan.targets.length} đợt còn thiếu</Btn>
          {!!allPlan.blocked.length&&<details><summary>Dòng chưa đủ căn cứ lấy bổ sung ({allPlan.blocked.length})</summary><p>{allPlan.blocked.join(', ')}</p></details>}
+         {!!allPlan.local.length&&<details><summary>Dòng cần xử lý nguồn tại kho hoặc chọn lại nhóm ({allPlan.local.length})</summary><p>{allPlan.local.join(', ')}</p></details>}
          {!!allPlan.manual.length&&<details><summary>Dòng cần chọn nguồn hoặc ca mổ ({allPlan.manual.length})</summary><p>{allPlan.manual.join(', ')}</p></details>}
          {!!rejected.length&&<details open><summary>Máy chủ loại {rejected.length} đợt vì nguồn chưa chắc chắn</summary>{rejected.map((r,i)=><p key={i}>Dòng {r.row??'—'}: {r.reason}</p>)}</details>}
        </div>

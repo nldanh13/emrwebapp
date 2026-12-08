@@ -95,3 +95,16 @@ describe('lấy toàn bộ đợt thiếu',()=>{
    expect(r.rejected.map(c=>c.encounter_id)).toEqual(['enc_2']);
  });
 });
+
+it('server không tự lấy lại nhóm đã thu thập hoặc đợt còn cảnh báo',()=>{
+ const {planAdminFetchCases}=require('./admin_reconciliation');
+ const t={patient_code:'FAKE001',encounter_id:'enc_fake'};
+ const e={...t,research_code:'NCFAKE',admission_date:'2026-05-12 08:00'};
+ const raw={'Mã BN':'FAKE001','Mã NC':'NCFAKE','Research key':'fake_key','Ngày vào viện':'08:00 12/05/2026'};
+ const plan=(enc,opts)=>planAdminFetchCases([t],[enc],[raw],'fake',opts);
+ expect(plan({...e,source_status:'initial+hchanh_profile'},{parts:['profile']}).cases).toHaveLength(0);
+ expect(plan({...e,needs_manual_review:'encounter_discharge_conflict'},{parts:['surgery']}).cases).toHaveLength(0);
+ expect(plan(e,{parts:['surgery'],progress:{fake_key:{files:['surgery']}}}).cases).toHaveLength(0);
+ expect(plan(e,{parts:['surgery'],surgeries:[{patient_code:'FAKE001'}]}).cases).toHaveLength(0);
+ expect(plan({...e,source_status:'initial+hchanh_profile'},{parts:['surgery']}).cases).toHaveLength(1);
+});

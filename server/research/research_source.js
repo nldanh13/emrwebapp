@@ -48,6 +48,7 @@ function hchanhProfileRow(payload, meta = {}) {
     'Nhịp thở vào viện': p.nhip_tho_vao_vien || '',
     'Cân nặng vào viện': p.can_nang_vao_vien || '',
     'Chiều cao vào viện': p.chieu_cao_vao_vien || '',
+    'Trạng thái sinh hiệu vào viện': ['ok','partial','empty','no_context','no_driver','no_link','error'].includes(p._admission_vitals_status) ? p._admission_vitals_status : '',
     'Nguồn input': 'hchanh_profile',
   };
 }

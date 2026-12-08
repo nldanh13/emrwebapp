@@ -153,7 +153,7 @@ export function compareAdmin(input, patients, encounters, surgeries, choices = {
         || (usesS&&candidates.length===1&&eligible.length!==1?'Ca PT/TT chưa ghép chắc chắn':'');
       const a=normalize(old), b=normalize(next);
       const status=detail?'Cần kiểm tra đợt/nguồn':!next?'Thiếu nguồn kho':!b?'Cần kiểm tra định dạng':!old?'Thiếu Excel':!a?'Cần kiểm tra định dạng':a===b?'Khớp với kho':'Sai khác';
-      output.push({row:i+2,patient_code:code,admission:date,encounter_id:issue?'':value(e.encounter_id),column:col,label,old,next,source,status,note:detail+(issue==='Đợt chưa đủ căn cứ xác minh'&&reviewFlag?' ('+value(e.needs_manual_review)+')':''),surgery_id:usesS?value(s.surgery_id):''});
+      output.push({row:i+2,patient_code:code,admission:date,encounter_id:issue?'':value(e.encounter_id),column:col,label,old,next,source,status,note:detail+(issue==='Đợt chưa đủ căn cứ xác minh'&&reviewFlag?' ('+value(e.needs_manual_review).replace(/encounter_discharge_conflict/g,'Mâu thuẫn ngày ra giữa các nguồn')+')':''),surgery_id:usesS?value(s.surgery_id):''});
     }
   }
   return output;
@@ -186,13 +186,13 @@ export function adminReviewed(input, rows, decisions) {
 
 // Lập kế hoạch một lần cho tất cả các dòng còn thiếu nguồn; không tự chọn đợt mơ hồ.
 // Không lấy lại chỉ vì giá trị Excel khác hoặc chưa duyệt; nhiều ca PT cần chọn thủ công.
-export function planAdminMissing(input, rows, encounters, choices={}){
+export function planAdminMissing(input, rows, encounters, choices={}, surgeries=[], requestedParts=['profile','discharge','surgery']){
  const byRow=new Map();
  for(const r of rows){
    if(!byRow.has(r.row))byRow.set(r.row,[]);
    byRow.get(r.row).push(r);
  }
- const candidates=[], blocked=[], manual=[];
+ const candidates=[], blocked=[], manual=[], local=[];
  const codeCounts=new Map();
  for(const row of input.rows){const c=value(row.patient_code);codeCounts.set(c,(codeCounts.get(c)||0)+1);}
  for(const [i,row] of input.rows.entries()){
@@ -205,8 +205,18 @@ export function planAdminMissing(input, rows, encounters, choices={}){
    const matches=encounters.filter(e=>value(e.patient_code)===code&&(id?value(e.encounter_id)===id:isoDay(e.admission_date)===date));
    const e=matches.length===1?matches[0]:null;
    if(!e?.encounter_id||e.encounter_id.startsWith('enc_unresolved_')||!isoDay(e.admission_date)||list.some(r=>r.note?.startsWith('Một đợt được chọn cho nhiều dòng Excel'))){blocked.push(n);continue;}
+   // Cờ QA hoặc nguồn đã thu thập không phải lý do để tự đọc lại EMR.
+   const flags=value(e.needs_manual_review);
+   const have=new Set(value(e.source_status).split('+'));
+   if(flags&&!/^(0|false)$/i.test(flags)){local.push(n);continue;}
+   const known=p=>have.has('hchanh_'+p)||(p==='surgery'&&surgeries.some(s=>value(s.patient_code)===code));
+   const fieldPart=r=>r.source?.startsWith('surgery_results')||r.source?.startsWith('tính')?'surgery':r.source?.startsWith('patients')||['ngay_nhap_vien','can_nang','chieu_cao'].includes(r.column)?'profile':'discharge';
+   const need=new Set(list.filter(isAdminFetchIssue).map(fieldPart));
+   // Lô tự động chỉ đọc nhóm còn thiếu; nếu chọn nhiều nhóm, mọi nhóm đã chọn
+   // phải chưa có nguồn. Người dùng có thể chọn riêng một nhóm hoặc refresh tay.
+   if(!requestedParts.length||!requestedParts.some(p=>need.has(p))||requestedParts.some(known)){local.push(n);continue;}
    candidates.push({row:n,patient_code:code,encounter_id:e.encounter_id});
  }
  const counts=new Map();for(const c of candidates)counts.set(c.encounter_id,(counts.get(c.encounter_id)||0)+1);
- return {targets:candidates.filter(c=>counts.get(c.encounter_id)===1),blocked:[...blocked,...candidates.filter(c=>counts.get(c.encounter_id)>1).map(c=>c.row)],manual};
+ return {targets:candidates.filter(c=>counts.get(c.encounter_id)===1),blocked:[...blocked,...candidates.filter(c=>counts.get(c.encounter_id)>1).map(c=>c.row)],manual,local};
 }
