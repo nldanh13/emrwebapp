@@ -93,6 +93,11 @@ const fields = [
 ];
 export const unsupported = ['sex','nghe_nghiep','hoc_van','hoc_van_code','dan_toc','dan_toc_code','ngay_pt_du_kien','bmi','tg_pt','chan_doan_code','Phan_loai_chan_doan','Loai_PT_code','loai_pt','vung_pt_code','vung_pt','pp_pt','vo_cam','mat_mau','truyen_mau'];
 
+// Ca không mổ không phải ca phẫu thuật thực tế. Trạng thái chưa rõ không được tự duyệt.
+export const isCompletedAdminSurgery = s => normText(s?.status)==='hoàn tất' && value(s?.encounter_match_status)==='matched' && /^(1|true)$/.test(value(s?.is_within_encounter).toLowerCase());
+const isCancelledAdminSurgery = s => normText(s?.status)==='không mổ';
+const manualSurgeryNotes=['nhiều PT/TT','Không có ca PT/TT hoàn tất','Trạng thái PT/TT chưa xác định'];
+export const isAdminFetchIssue = r => r.status==='Thiếu nguồn kho'||(r.status==='Cần kiểm tra đợt/nguồn'&&!manualSurgeryNotes.some(note=>r.note?.includes(note)));
 export function compareAdmin(input, patients, encounters, surgeries, choices = {}) {
   const pMap=groups(patients,'patient_code'), eMap=groups(encounters,'patient_code'), sMap=groups(surgeries,'encounter_id');
   const seen=new Set(), duplicates=new Set();
@@ -129,9 +134,10 @@ export function compareAdmin(input, patients, encounters, surgeries, choices = {
       : '';
     const people=pMap.get(code)||[];
     const p=people.length===1?people[0]:{};
-    const candidates=(sMap.get(value(e.encounter_id))||[]).filter(s=>value(s.patient_code)===code);
+    const allSurgeries=(sMap.get(value(e.encounter_id))||[]).filter(s=>value(s.patient_code)===code);
+    const candidates=allSurgeries.filter(s=>!isCancelledAdminSurgery(s));
     // Không chọn ca theo ngày mổ Excel (chính ngày này cần kiểm lại).
-    const eligible=candidates.filter(s=>value(s.encounter_match_status)==='matched' && /^(1|true)$/.test(value(s.is_within_encounter).toLowerCase()));
+    const eligible=candidates.filter(isCompletedAdminSurgery);
     const selected=choice.surgery_id?eligible.filter(s=>value(s.surgery_id)===choice.surgery_id):[];
     const s=choice.surgery_id?(selected.length===1?selected[0]:{}):candidates.length===1 && eligible.length===1?eligible[0]:{};
     const ctx={p,e,s};
@@ -141,6 +147,8 @@ export function compareAdmin(input, patients, encounters, surgeries, choices = {
       const usesS=source.startsWith('surgery_results')||source.startsWith('tính');
       const detail=issue || (source.startsWith('patients')&&people.length!==1?'Thiếu hoặc trùng hồ sơ người bệnh':'')
         || (usesS&&choice.surgery_id&&selected.length!==1?'Ca PT/TT đã chọn không còn hợp lệ':'')
+        || (usesS&&!choice.surgery_id&&!candidates.length&&allSurgeries.length?'Không có ca PT/TT hoàn tất (nguồn ghi Không mổ)':'')
+        || (usesS&&!choice.surgery_id&&candidates.some(s=>normText(s.status)!=='hoàn tất')?'Trạng thái PT/TT chưa xác định; cần kiểm tra':'')
         || (usesS&&!choice.surgery_id&&candidates.length>1?'Có nhiều PT/TT, cần xác định ca mổ chính':'')
         || (usesS&&candidates.length===1&&eligible.length!==1?'Ca PT/TT chưa ghép chắc chắn':'');
       const a=normalize(old), b=normalize(next);
@@ -189,7 +197,7 @@ export function planAdminMissing(input, rows, encounters, choices={}){
  for(const row of input.rows){const c=value(row.patient_code);codeCounts.set(c,(codeCounts.get(c)||0)+1);}
  for(const [i,row] of input.rows.entries()){
    const n=i+2, list=byRow.get(n)||[], code=value(row.patient_code),date=isoDay(row.ngay_nhap_vien);
-   const missing=list.some(r=>r.status==='Thiếu nguồn kho'||(r.status==='Cần kiểm tra đợt/nguồn'&&!r.note?.includes('nhiều PT/TT')));
+   const missing=list.some(isAdminFetchIssue);
    const needsChoice=list.some(r=>r.status==='Cần kiểm tra đợt/nguồn');
    if(!missing){if(needsChoice)manual.push(n);continue;}
    if(!/^[A-Za-z0-9._-]{1,64}$/.test(code)||!date||codeCounts.get(code)!==1){blocked.push(n);continue;}

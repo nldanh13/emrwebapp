@@ -11,3 +11,6 @@ Chọn ứng viên đợt theo Mã BN, có thể chọn ca PT/TT đã ghép ch�
 
 ## Lấy toàn bộ ca còn thiếu
 Nút lấy toàn bộ chuẩn bị tối đa 200 đợt (một đợt/mã BN, đủ 3 nhóm hành chánh) theo một lần xác nhận. Không chạy đồng thời 200 đợt; tái sử dụng một tác vụ hàng đợi và giới hạn lô của worker. Chỉ chọn dòng thiếu nguồn/cần kiểm tra có khóa đợt đủ căn cứ, không chọn ca chỉ sai khác; báo riêng dòng thiếu khóa/ca mổ chưa chọn. Server kiểm tra phiên bản, quyền, khóa và nguồn duy nhất; bỏ riêng ca không có dòng nguồn khớp trước khi chạy. Không tự quét ngoài danh sách, không tự retry. Lô chọn tay vẫn tối đa 10. Sau chạy cần đối chiếu lại và xử lý ngoại lệ, không khẳng định tất cả đã đầy đủ.
+
+## Phẫu thuật thực tế
+Chỉ dùng ca có trạng thái Hoàn tất, đã ghép đúng đợt và trong khoảng điều trị. Không mổ không phải ứng viên; trạng thái chưa rõ cần kiểm tra thủ công. Không tự lấy lại chỉ vì trạng thái này hoặc có nhiều ca mổ. Không thay đổi dữ liệu chuẩn hóa, không tự xóa cờ needs_manual_review và không gộp các ca trùng tên/ngày.

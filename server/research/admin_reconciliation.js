@@ -8,7 +8,7 @@ const {researchHchanhMeta}=require('./research_source');
 const FIELDS={
  patients:['patient_code','birth_date','sex','address'],
  encounters:['patient_code','encounter_id','research_code','admission_date','discharge_date','needs_manual_review','admission_weight_kg','admission_height_cm','diagnosis_raw','treatment_duration'],
- surgeries:['surgery_id','surgery_name','patient_code','encounter_id','encounter_match_status','is_within_encounter','surgery_date','surgery_datetime','surgery_method','anesthesia_method'],
+ surgeries:['surgery_id','surgery_name','status','patient_code','encounter_id','encounter_match_status','is_within_encounter','surgery_date','surgery_datetime','surgery_method','anesthesia_method'],
 };
 const FILES={patients:'patients.csv',encounters:'encounters.csv',surgeries:'surgery_results.csv'};
 function fail(message,status=400){const e=new Error(message);e.status=status;throw e;}
