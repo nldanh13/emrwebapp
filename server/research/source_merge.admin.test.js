@@ -28,3 +28,13 @@ describe('khóa đợt và mâu thuẫn ngày ra',()=>{
   expect(mergeSameStayRows({__needs_manual_review:'alpha'},{__needs_manual_review:'beta'}).__needs_manual_review).toBe('alpha; beta');
  });
 });
+
+it('ưu tiên giờ nhập viện thực trong hồ sơ, không coi ngày không giờ là timestamp chính xác',()=>{
+ const row={'Mã BN':'FAKE04','Research key':'fake','T/G vào':'10:00 03/05/2026','Ngày vào viện':'08:00 01/05/2026','Ngày ra viện':'07/05/2026'};
+ const idx=buildVerifiedStayIndex([row],[row]);
+ const out=canonicalizeRowToVerifiedStay(row,idx);
+ expect(out['Ngày vào viện']).toBe('2026-05-01 08:00');
+ expect(out.__verified_admission_precise).toBe('1');
+ const dateOnly={...row,'Ngày vào viện':'01/05/2026'};
+ expect(canonicalizeRowToVerifiedStay(dateOnly,buildVerifiedStayIndex([dateOnly],[dateOnly])).__verified_admission_precise).toBe('');
+});

@@ -2,7 +2,7 @@
 
 // Gộp các nguồn danh sách (ban đầu, lấy sâu, hành chánh) thành đợt điều trị; gộp dòng chuyển khoa cùng đợt.
 
-const { rowExistingEncounterId, normalizedIdentity, firstNonEmpty, rowAdmissionTime, rowDischargeTime, stableHash, parseAnyDate, openStayEnd } = require('./encounter_context');
+const { rowExistingEncounterId, normalizedIdentity, firstNonEmpty, rowAdmissionTime, rowDischargeTime, stableHash, parseAnyDate, openStayEnd, isoDateTime } = require('./encounter_context');
 const { patientCode, parseDateTimeCell } = require('./table_io');
 const { rowResearchCode } = require('./progress_snapshot');
 
@@ -93,10 +93,12 @@ function buildVerifiedStayIndex(profileRows = [], dischargeRows = []) {
   // Cùng thời điểm nhập viện thực tế nhưng khác ngày ra: giữ dấu vết mâu thuẫn,
   // không dùng ngày ra làm căn cứ tách thành hai đợt. Chỉ xét mốc nhập viện rõ ràng.
   const dischargeByAdmission = new Map();
+  const actualAdmission = row => firstNonEmpty(row,['Ngày vào viện','Ngay vao vien','Ngày nhập viện','Ngay nhap vien','admission_date']);
+  const hasClock = raw => /\d{1,2}:\d{2}/.test(String(raw||''));
   const recordDischarge = row => {
     const code=normalizedIdentity(patientCode(row));
-    const admission=rowAdmissionTime(row), discharge=rowDischargeTime(row);
-    if(!code||!admission||!discharge||dischargeBeforeAdmission(row)||!firstNonEmpty(row,['Ngày vào viện','Ngay vao vien','admission_date']))return;
+    const raw=actualAdmission(row), admission=isoDateTime(raw), discharge=rowDischargeTime(row);
+    if(!code||!admission||!discharge||!hasClock(raw)||dischargeBeforeAdmission(row))return;
     const key=code+'|'+admission;
     if(!dischargeByAdmission.has(key))dischargeByAdmission.set(key,new Set());
     dischargeByAdmission.get(key).add(discharge.slice(0,10));
@@ -118,8 +120,9 @@ function buildVerifiedStayIndex(profileRows = [], dischargeRows = []) {
     recordDischarge(row);
     const bucket = touch(row);
     if (!bucket) continue;
-    const admission = rowAdmissionTime(row);
-    if (admission) bucket.admission = admission;
+    const rawAdmission=actualAdmission(row);
+    const admission = isoDateTime(rawAdmission)||rowAdmissionTime(row);
+    if (admission) {bucket.admission=admission;bucket.admissionPrecise=Boolean(hasClock(rawAdmission));}
     const profileDischarge = rowDischargeTime(row);
     if (profileDischarge && !bucket.discharge) bucket.discharge = profileDischarge;
   }
@@ -132,7 +135,9 @@ function buildVerifiedStayIndex(profileRows = [], dischargeRows = []) {
     const discharge = rowDischargeTime(row);
     if (discharge) {
       bucket.discharge = discharge;
-      bucket.dischargeAdmission = rowAdmissionTime(row) || '';
+      const rawAdmission=actualAdmission(row);
+      bucket.dischargeAdmission = isoDateTime(rawAdmission)||rowAdmissionTime(row)||'';
+      bucket.dischargeAdmissionPrecise=Boolean(hasClock(rawAdmission));
     }
   }
   // Trang hồ sơ có thể ghi giờ vào của đợt mới nhất cho mọi đợt (ca thật: đợt 07/08 → 12/08 có hồ sơ
@@ -143,6 +148,7 @@ function buildVerifiedStayIndex(profileRows = [], dischargeRows = []) {
     if (!a || !d || d.getTime() >= a.getTime()) continue;
     const own = parseAnyDate(bucket.dischargeAdmission);
     bucket.admission = own && own.getTime() <= d.getTime() ? bucket.dischargeAdmission : '';
+    bucket.admissionPrecise=Boolean(bucket.admission&&bucket.dischargeAdmissionPrecise);
   }
 
   const direct = new Map();
@@ -151,7 +157,7 @@ function buildVerifiedStayIndex(profileRows = [], dischargeRows = []) {
     if (!bucket.admission || !bucket.discharge) continue;
     const key = verifiedStayKey(bucket.code, bucket.admission, bucket.discharge);
     if (!key) continue;
-    const stay = { key, patient_code: bucket.code, admission: bucket.admission, discharge: bucket.discharge, dischargeConflict:(dischargeByAdmission.get(bucket.code+'|'+bucket.admission)?.size||0)>1 };
+    const stay = { key, patient_code: bucket.code, admission: bucket.admission, discharge: bucket.discharge, admissionPrecise:Boolean(bucket.admissionPrecise), dischargeConflict:(dischargeByAdmission.get(bucket.code+'|'+bucket.admission)?.size||0)>1 };
     direct.set(`${bucket.code}|${bucket.researchKey}`, stay);
     const list = byPatient.get(bucket.code) || [];
     if (!list.some(item => item.key === key)) list.push(stay);
@@ -210,6 +216,7 @@ function canonicalizeRowToVerifiedStay(row, verifiedIndex) {
   if (!out.__source_admission_raw) out.__source_admission_raw = rowAdmissionTime(row) || '';
   if (!out.__source_discharge_raw) out.__source_discharge_raw = rowDischargeTime(row) || '';
   out.__verified_stay_key = stay.key;
+  out.__verified_admission_precise=stay.admissionPrecise?'1':'';
   if(stay.dischargeConflict) out.__needs_manual_review=appendManualReview(out,'encounter_discharge_conflict').__needs_manual_review;
   // Chỉ sửa bản làm việc trong bộ chuẩn hóa; file raw không bị đụng tới.
   // Ghi vào mọi alias thời gian thường dùng để context/encounter không đọc lại mốc chuyển khoa cũ.
@@ -627,7 +634,7 @@ function combineEncounterSources({ initialRows = [], deepRows = [], patientRows 
       // khác ngày ra: cùng ứng viên đợt, nhưng không xác nhận ngày ra.
       const a=rowAdmissionTime(row),b=rowAdmissionTime(existing);
       const ea=normalizedIdentity(rowExistingEncounterId(row)),eb=normalizedIdentity(rowExistingEncounterId(existing));
-      return Boolean(a&&a===b&&/\d{1,2}:\d{2}/.test(a)&&!(ea&&eb&&ea!==eb));
+      return Boolean(a&&a===b&&row.__verified_admission_precise==='1'&&existing.__verified_admission_precise==='1'&&!(ea&&eb&&ea!==eb));
     }
 
     // encounter_id ở đây là khóa nội bộ do pipeline tạo từ Mã BN + thời điểm vào.

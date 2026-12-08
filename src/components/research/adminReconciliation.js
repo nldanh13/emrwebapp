@@ -153,7 +153,7 @@ export function compareAdmin(input, patients, encounters, surgeries, choices = {
         || (usesS&&candidates.length===1&&eligible.length!==1?'Ca PT/TT chưa ghép chắc chắn':'');
       const a=normalize(old), b=normalize(next);
       const status=detail?'Cần kiểm tra đợt/nguồn':!next?'Thiếu nguồn kho':!b?'Cần kiểm tra định dạng':!old?'Thiếu Excel':!a?'Cần kiểm tra định dạng':a===b?'Khớp với kho':'Sai khác';
-      output.push({row:i+2,patient_code:code,admission:date,encounter_id:issue?'':value(e.encounter_id),column:col,label,old,next,source,status,note:detail+(issue==='Đợt chưa đủ căn cứ xác minh'&&reviewFlag?' ('+value(e.needs_manual_review)+')':''),surgery_id:usesS?value(s.surgery_id):''});
+      output.push({row:i+2,patient_code:code,admission:date,encounter_id:issue?'':value(e.encounter_id),column:col,label,old,next,source,status,note:detail+(issue==='Đợt chưa đủ căn cứ xác minh'&&reviewFlag?' ('+value(e.needs_manual_review).replace(/encounter_discharge_conflict/g,'Mâu thuẫn ngày ra giữa các nguồn')+')':''),surgery_id:usesS?value(s.surgery_id):''});
     }
   }
   return output;
