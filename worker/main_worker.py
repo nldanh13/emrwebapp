@@ -95,14 +95,14 @@ def _selenium_page_load_timeout(default: int = 25) -> int:
     return max(5, min(180, value))
 
 
-def _safe_driver_get(driver: Any, url: str, label: str = "trang") -> bool:
+def _safe_driver_get(driver: Any, url: str, label: str = "trang", *, patient_detail: bool = False) -> bool:
     """Mở URL nhưng không để Chrome treo vô hạn ở trạng thái loading.
 
     EMR thường tải xong DOM nhưng request nền/AJAX còn pending, làm driver.get()
     không trả về. Khi quá timeout, dừng tải nền bằng window.stop() rồi để bước
     WebDriverWait kế tiếp quyết định trang đã đủ dữ liệu hay chưa.
     """
-    timeout = _selenium_page_load_timeout()
+    timeout = 60 if patient_detail else _selenium_page_load_timeout()
     try:
         driver.set_page_load_timeout(timeout)
     except Exception:
@@ -111,12 +111,101 @@ def _safe_driver_get(driver: Any, url: str, label: str = "trang") -> bool:
         driver.get(url)
         return True
     except SeleniumTimeoutException:
+        if patient_detail:
+            # Không gọi window.stop(): dữ liệu AJAX có thể vẫn đang tải. Không reload.
+            print(f"[WARN] Tải hồ sơ quá {timeout}s; chờ DOM và dữ liệu hiện có, không tải lại.")
+            return False
         print(f"[WARN] Tải {label} quá {timeout}s; dừng loading nền và tiếp tục kiểm tra DOM.")
         try:
             driver.execute_script("window.stop();")
         except Exception as stop_exc:
             print(f"[WARN] Không gọi được window.stop() sau timeout {label}: {stop_exc}")
         return False
+
+
+
+# Luồng đọc chi tiết: mỗi lần poll chỉ đọc DOM, không click/navigate/request thêm.
+DETAILS_AJAX_WAIT_SECONDS = 60
+_DETAILS_STATE_JS = r"""
+const visible = e => !!e && e.getClientRects().length > 0 &&
+  getComputedStyle(e).visibility !== 'hidden' && getComputedStyle(e).display !== 'none';
+const clean = s => String(s || '').replace(/\s+/g, ' ').trim();
+const val = e => clean(e && ('value' in e ? e.value : e.innerText));
+const ids = new Set();
+for (const id of ['lblMaBN','lblMaBn','lblMaBenhNhan','lblMaYT','lblMaYTe','txtMaBN','txtMaBn','txtMaYT']) {
+  const e = document.getElementById(id);
+  if (visible(e) && val(e)) ids.add(val(e));
+}
+// Nhãn mã BN ở phần hồ sơ, không tìm mã trong toàn trang/danh sách bệnh nhân.
+const label = /^(?:Mã BN|Mã bệnh nhân|Mã người bệnh|Mã YT|Mã y tế)\s*[:：]?\s*$/i;
+const inline = /^(?:Mã BN|Mã bệnh nhân|Mã người bệnh|Mã YT|Mã y tế)\s*[:：]\s*([A-Za-z0-9._-]+)$/i;
+for (const e of document.querySelectorAll('label,span,strong,b,td,dt,div')) {
+  // Chỉ xét nhãn ngắn, tránh đọc layout toàn bộ bảng y lệnh lớn mỗi giây.
+  const raw = clean(e.textContent);
+  if (!raw || raw.length > 90 || e.children.length > 1 || e.closest('#tblNoiTru,#tblYLenh,#tbodyylenh,.vertical-timeline-block') || !visible(e)) continue;
+  const text = clean(e.innerText);
+  if (!text || text.length > 90) continue;
+  const m = text.match(inline);
+  if (m) ids.add(m[1]);
+  else if (label.test(text)) {
+    const next = e.nextElementSibling;
+    if (visible(next) && /^[A-Za-z0-9._-]+$/.test(val(next))) ids.add(val(next));
+  }
+}
+const orderBox = document.querySelector('#tbodyylenh,#tblYLenh');
+const rows = Array.from(document.querySelectorAll('#tbodyylenh tr[id^="tr"],#tblYLenh tbody tr[id^="tr"],.vertical-timeline-block')).filter(visible);
+const empty = !!orderBox && Array.from(orderBox.querySelectorAll('td,.dataTables_empty,.empty')).some(e =>
+  visible(e) && /^(không có dữ liệu|không có y lệnh|không tìm thấy dữ liệu|chưa có y lệnh|no data available in table)[.!]?$/i.test(clean(e.innerText)));
+const busy = document.readyState === 'loading' || !!(window.jQuery && window.jQuery.active > 0) ||
+  Array.from(document.querySelectorAll('[aria-busy="true"],.dataTables_processing,.blockUI,.loading,.loading-mask,.spinner,.spinner-border')).some(visible) ||
+  (!!orderBox && /đang tải|vui lòng đợi|loading/i.test(clean(orderBox.innerText)));
+const menu = Array.from(document.querySelectorAll('#divMenuContent,#showDsYLenh,#btnLSYLenh,#litabLichSuXN')).some(visible);
+return {ids:Array.from(ids), busy, menu, list:visible(document.getElementById('tblNoiTru')),
+        login:/login\.aspx/i.test(location.pathname), rows:rows.length, empty};
+"""
+
+
+def _wait_patient_detail_ready(driver: Any, code: str, *, orders: bool = False, timeout: float = DETAILS_AJAX_WAIT_SECONDS) -> str:
+    """Chờ đúng mã BN và dữ liệu ổn định hai lần liên tiếp; timeout không phải dữ liệu rỗng."""
+    deadline = time.monotonic() + timeout
+    previous = None
+    original_script_timeout = None
+    try:
+        original_script_timeout = driver.timeouts.script
+        driver.set_script_timeout(5)
+    except Exception:
+        pass
+    try:
+        while time.monotonic() < deadline:
+            try:
+                state = driver.execute_script(_DETAILS_STATE_JS)
+            except SeleniumTimeoutException:
+                state = None
+            if not isinstance(state, dict):
+                previous = None
+            elif state.get("login"):
+                return "login"
+            elif state.get("ids") and set(state["ids"]) != {str(code).strip()}:
+                # DOM cũ có thể còn trong lúc chuyển trang. Tuyệt đối không đọc dữ liệu này.
+                previous = None
+            elif state.get("ids") == [str(code).strip()] and not state.get("list") and not state.get("busy"):
+                kind = ("rows" if state.get("rows") else "empty" if state.get("empty") else "") if orders else ("ready" if state.get("menu") else "")
+                marker = (kind, state.get("rows", 0))
+                if kind and previous == marker:
+                    return kind
+                previous = marker if kind else None
+            else:
+                previous = None
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(1.0, remaining))
+        return "timeout"
+    finally:
+        if original_script_timeout is not None:
+            try:
+                driver.set_script_timeout(original_script_timeout)
+            except Exception:
+                pass
 
 
 def _build_inpatient_url(base_url: str, wpid: str) -> str:
@@ -1631,14 +1720,19 @@ class AutoWorker:
         patient_rows = self.driver.find_elements(
             By.XPATH, "//table[@id='tblNoiTru']//tbody//tr"
         )
-        target_row = None
+        # Khớp chính xác cột mã, không dùng substring trong toàn dòng.
+        headers = self.driver.find_elements(By.CSS_SELECTOR, "#tblNoiTru thead th")
+        code_columns = [i for i, th in enumerate(headers)
+                        if _norm_text_no_accent(th.text) in {"ma bn", "ma yt"}]
+        matching_rows = []
         for tr in patient_rows:
             try:
-                if code in (tr.text or ""):
-                    target_row = tr
-                    break
+                cells = tr.find_elements(By.TAG_NAME, "td")
+                if any(i < len(cells) and str(cells[i].text or "").strip() == code for i in code_columns):
+                    matching_rows.append(tr)
             except Exception:
                 continue
+        target_row = matching_rows[0] if len(matching_rows) == 1 else None
         if target_row is None:
             _debug_page(self.driver, f"details_no_patient_row_{ma_bn}")
             print(f"LOG: Không thấy dòng BN {ma_bn}; không mở con mắt điều dưỡng")
@@ -1659,7 +1753,7 @@ class AutoWorker:
                 continue
         if patient_name_link is None:
             _debug_page(self.driver, f"details_no_patient_name_link_{ma_bn}")
-            print(f"LOG: Không thấy link đúng tên BN {ma_bn} ({name}); dừng thay vì mở con mắt điều dưỡng")
+            print(f"LOG: Không thấy link đúng tên BN {ma_bn}; dừng thay vì mở con mắt điều dưỡng")
             return False
 
         href = patient_name_link.get_attribute("href") or ""
@@ -1672,22 +1766,22 @@ class AutoWorker:
                 sep = "&" if "?" in new_url else "?"
                 new_url += f"{sep}denngay={denngay}"
             print(f"LOG: Mở bằng tên BN {ma_bn} đến ngày {denngay}")
-            _safe_driver_get(self.driver, new_url, f"hồ sơ BN {ma_bn}")
+            _safe_driver_get(self.driver, new_url, "hồ sơ BN", patient_detail=True)
         else:
             # EMR có thể dùng onclick để mở hồ sơ qua AJAX.
             print(f"LOG: Click tên BN {ma_bn} để mở hồ sơ")
-            self.driver.execute_script("arguments[0].click();", patient_name_link)
-        try:
-            WebDriverWait(self.driver, 15).until(
-                lambda d: ("login.aspx" not in (d.current_url or "").lower()) and (
-                    "divMenuContent" in (d.page_source or "") or "Y lệnh" in (d.page_source or "") or "Lịch sử" in (d.page_source or "")
-                )
-            )
-        except Exception:
-            _debug_page(self.driver, f"details_patient_page_not_ready_{ma_bn}")
+            try:
+                self.driver.execute_script("arguments[0].click();", patient_name_link)
+            except SeleniumTimeoutException:
+                # Click có thể đã được gửi; không click lại.
+                pass
+        state = _wait_patient_detail_ready(self.driver, code)
+        if state != "ready":
+            print("LOG: Hồ sơ chưa sẵn sàng hoặc chưa xác minh được mã BN; bỏ qua ca.")
+            return False
         return True
 
-    def _click_ylenh_tab(self) -> bool:
+    def _click_ylenh_tab(self, code: str) -> bool:
         """Mở Lịch sử y lệnh trong hồ sơ điều trị và chờ danh sách phiếu."""
         candidates = [
             (By.ID, "showDsYLenh"),
@@ -1698,40 +1792,33 @@ class AutoWorker:
             (By.XPATH, "//a[contains(normalize-space(), 'Y lệnh') or contains(normalize-space(), 'Y lệnh điều trị')]"),
             (By.XPATH, "//*[contains(normalize-space(), 'Y lệnh')]/ancestor::a[1]"),
         ]
-        clicked = False
-        last_err = None
+        # Tìm nút trong DOM đã tải, chỉ click một lần. Nếu timeout, chờ kết quả
+        # của chính click đó, không thử nút khác và không reload.
+        # Xác minh lại trước khi lấy WebElement, tránh giữ nút cũ trong lúc AJAX đổi DOM.
+        if _wait_patient_detail_ready(self.driver, code) != "ready":
+            return False
+        target = None
         for by, value in candidates:
-            try:
-                el = WebDriverWait(self.driver, 8).until(EC.element_to_be_clickable((by, value)))
-                self.driver.execute_script("arguments[0].scrollIntoView({block:'center'});", el)
-                time.sleep(0.2)
-                self.driver.execute_script("arguments[0].click();", el)
-                clicked = True
+            for el in self.driver.find_elements(by, value):
+                if el.is_displayed() and el.is_enabled():
+                    target = el
+                    break
+            if target is not None:
                 break
-            except Exception as e:
-                last_err = e
-
-        if not clicked:
-            _debug_page(self.driver, "details_cannot_click_ylenh_tab")
-            print(f"LOG: Không click được tab Y lệnh: {last_err}")
+        if target is None:
+            print("LOG: Không tìm thấy tab Y lệnh.")
             return False
-
-        # Hồ sơ mở bằng tên BN trả về danh sách phiếu theo ngày, không có
-        # vertical-timeline-block của trang điều dưỡng. Chờ đúng bảng EMR.
         try:
-            WebDriverWait(self.driver, 20).until(
-                lambda d: (
-                    d.find_elements(By.CSS_SELECTOR, "#tbodyylenh tr[id^='tr']")
-                    or d.find_elements(By.CSS_SELECTOR, "#tblYLenh tbody tr[id^='tr']")
-                    or "vertical-timeline-block" in (d.page_source or "")
-                )
-            )
-        except Exception:
-            _debug_page(self.driver, "details_order_list_not_loaded")
-            print("LOG: Đã bấm Lịch sử y lệnh nhưng danh sách phiếu chưa tải")
+            self.driver.execute_script("arguments[0].click();", target)
+        except SeleniumTimeoutException:
+            pass
+        state = _wait_patient_detail_ready(self.driver, code, orders=True)
+        if state == "empty":
+            print("LOG: Bảng Y lệnh xác nhận không có dữ liệu.")
             return False
-
-        time.sleep(0.5)
+        if state != "rows":
+            print("LOG: Bảng Y lệnh chưa tải xong hoặc không xác minh được đúng BN.")
+            return False
         return True
 
     def _extract_timeline_map(self, bridge_end_date: Optional[str] = None, start_boundary_date: Optional[str] = None) -> Tuple[Dict[str, Dict[str, Any]], Optional[str]]:
@@ -2040,7 +2127,7 @@ class AutoWorker:
                 if not ma_bn:
                     continue
 
-                print(f"LOG: [{i+1}/{len(data)}] Xử lý: {ho_ten} ({ma_bn})")
+                print(f"LOG: [{i+1}/{len(data)}] Xử lý BN {ma_bn}")
 
                 try:
                     opened = self._search_and_open_patient(
@@ -2048,7 +2135,7 @@ class AutoWorker:
                         date_from=date_from_full, date_to=date_to_full
                     )
                     if not opened:
-                        continue
+                        raise RuntimeError('Hồ sơ chưa sẵn sàng hoặc chưa xác minh đúng BN')
 
                     _merge_patient_admin_info(bn, self.driver.page_source or "", overwrite=True)
 
@@ -2067,9 +2154,8 @@ class AutoWorker:
                             else:
                                 print(f"LOG: BN {ma_bn} có xử trí ra viện nhưng Tổng kết → Ra Khoa chưa có giờ ra")
 
-                    if not self._click_ylenh_tab():
-                        print(f"LOG: Bỏ qua BN {ma_bn} vì không mở/không tải được tab Y lệnh")
-                        continue
+                    if not self._click_ylenh_tab(str(ma_bn)):
+                        raise RuntimeError("Không có dữ liệu Y lệnh đã xác minh hoặc bảng chưa sẵn sàng")
 
                     _attach_ward_admission_history(bn, self.driver.page_source or "")
                     _clear_stale_discharge_for_current_visit(bn)
@@ -2140,12 +2226,13 @@ class AutoWorker:
                         _debug_page(self.driver, f"details_return_list_failed_{ma_bn}")
 
                 except Exception as e:
-                    print(f"LOG: Lỗi BN {ma_bn}: {e}")
+                    print(f"LOG: Lỗi BN {ma_bn}: {type(e).__name__}; bỏ qua, không mở lại hồ sơ.")
                     try:
                         _safe_driver_get(self.driver, nav_url, "khôi phục danh sách sau lỗi BN")
                         self.wait.until(EC.presence_of_element_located((By.ID, "txtTimKiem")))
                     except Exception:
-                        _debug_page(self.driver, f"details_recover_list_failed_{ma_bn}")
+                        print("LOG: Không khôi phục được danh sách; dừng phần còn lại của lô để tránh truy cập lặp.")
+                        break
 
             # Write output: gộp theo patient-day để bridge 00:00-06:59 không tạo record trùng.
             records = merge_order_records(records, skip_empty=skip_empty)
