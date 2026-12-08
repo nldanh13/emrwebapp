@@ -1,5 +1,5 @@
 import { describe,it,expect } from 'vitest';
-import { readGrid,researchInput,isoDay,compareAdmin,reportCsv,adminReviewed,decisionKey } from './adminReconciliation.js';
+import { readGrid,researchInput,isoDay,compareAdmin,reportCsv,adminReviewed,decisionKey,planAdminMissing } from './adminReconciliation.js';
 const input=researchInput('patient_code\tngay_nhap_vien\tngay_sinh\tcan_nang\tngay_pt_thuc\nFAKE001\t12/05/2026\t01/01/1980\t65\t14/05/2026');
 const p=[{patient_code:'FAKE001',birth_date:'1980-01-01'}];
 const e={patient_code:'FAKE001',encounter_id:'fake_enc',admission_date:'2026-05-12 08:30',needs_manual_review:'',admission_weight_kg:'67'};
@@ -81,4 +81,13 @@ it('không dùng cùng đợt cho hai dòng Excel hoặc chấp nhận ngày ngu
  expect(compareAdmin(two,p,[e],[],{3:{encounter_id:e.encounter_id}}).every(r=>r.status==='Cần kiểm tra đợt/nguồn')).toBe(true);
  const one=researchInput('patient_code\tngay_nhap_vien\tngay_ra_vien_emr\nFAKE001\t12/05/2026\t');
  expect(result(compareAdmin(one,p,[{...e,discharge_date:'31/02/2026'}],[]),'ngay_ra_vien_emr').status).toBe('Cần kiểm tra định dạng');
+});
+
+it('lập danh sách toàn bộ ca thiếu, không chọn ca chỉ sai khác hoặc chưa xác định đợt',()=>{
+ const data=researchInput('patient_code\tngay_nhap_vien\tcan_nang\nF1\t12/05/2026\t60\nF2\t12/05/2026\t60\nF3\t12/05/2026\t60\nF4\t12/05/2026\t60');
+ const enc=[{patient_code:'F1',encounter_id:'enc1',admission_date:'2026-05-12'},{patient_code:'F2',encounter_id:'enc2',admission_date:'2026-05-12',admission_weight_kg:'61'},{patient_code:'F4',encounter_id:'enc_unresolved_4',admission_date:'2026-05-12'}];
+ const rows=compareAdmin(data,[],enc,[]);
+ const plan=planAdminMissing(data,rows,enc);
+ expect(plan.targets.map(t=>t.patient_code)).toEqual(['F1']);
+ expect(plan.blocked).toEqual([4,5]);
 });

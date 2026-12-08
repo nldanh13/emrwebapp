@@ -49,15 +49,16 @@ function readAdminSources(dir,codes){
 // Chỉ nhận khóa đã chọn; không tự mở rộng ra các đợt khác của cùng Mã BN.
 const ADMIN_PARTS=['profile','discharge','surgery'];
 function validateAdminFetch(body){
- const targets=body?.adminTargets, parts=body?.parts;
- if(!Array.isArray(targets)||!targets.length||targets.length>10||!Array.isArray(parts)||!parts.length||parts.some(p=>!ADMIN_PARTS.includes(p)))fail('Mỗi lô từ 1 đến 10 đợt và chỉ chọn Hồ sơ nền/Ra viện/Phẫu thuật.');
+ const targets=body?.adminTargets, parts=body?.parts, allMissing=body?.allMissing===true;
+ const limit=allMissing?200:10;
+ if(!Array.isArray(targets)||!targets.length||targets.length>limit||!Array.isArray(parts)||!parts.length||parts.some(p=>!ADMIN_PARTS.includes(p)))fail('Chỉ nhận từ 1 đến '+limit+' đợt và các nhóm Hồ sơ nền/Ra viện/Phẫu thuật.');
  const keys=new Set(), codes=new Set();
  for(const t of targets){
    if(!t||typeof t.patient_code!=='string'||!/^[A-Za-z0-9._-]{1,64}$/.test(t.patient_code)||typeof t.encounter_id!=='string'||!t.encounter_id||t.encounter_id.length>200||t.encounter_id.startsWith('enc_unresolved_')||keys.has(t.encounter_id))fail('Danh sách đợt không hợp lệ hoặc trùng. Hãy chọn lại đợt.');
    if(codes.has(t.patient_code))fail('Mỗi lô chỉ chọn một đợt của mỗi Mã BN. Lấy từng đợt riêng để tránh nhầm phiên.');
    keys.add(t.encounter_id);codes.add(t.patient_code);
  }
- return {targets,parts:[...new Set(parts)],codes:[...new Set(targets.map(t=>t.patient_code))]};
+ return {targets,parts:[...new Set(parts)],codes:[...new Set(targets.map(t=>t.patient_code))],allMissing};
 }
 function selectAdminFetchCases(targets,encounters,sourceRows,runId){
  const out=[],used=new Set();
@@ -79,4 +80,25 @@ function selectAdminFetchCases(targets,encounters,sourceRows,runId){
  }
  return out;
 }
-module.exports={validateAdminCodes,readAdminSources,FIELDS,validateAdminFetch,selectAdminFetchCases};
+// Chế độ toàn bộ: kiểm tra từng khóa, giữ ca đủ căn cứ và trả lại ca bị loại.
+function planAdminFetchCases(targets,encounters,sourceRows,runId){
+ const candidates=[], rejected=[];
+ for(const t of targets){
+   try{
+     const [c]=selectAdminFetchCases([t],encounters,sourceRows,runId);
+     candidates.push({target:t,c,key:researchHchanhMeta(c.rows[0],runId).source_key});
+   }catch(err){
+     if(err.status!==409)throw err;
+     rejected.push({encounter_id:t.encounter_id,reason:err.message});
+   }
+ }
+ const counts=new Map();
+ for(const c of candidates)counts.set(c.key,(counts.get(c.key)||0)+1);
+ const cases=[];
+ for(const c of candidates){
+   if(counts.get(c.key)>1)rejected.push({encounter_id:c.target.encounter_id,reason:'Khóa dòng nguồn trùng; cần xác minh.'});
+   else cases.push(c.c);
+ }
+ return {cases,rejected};
+}
+module.exports={validateAdminCodes,readAdminSources,FIELDS,validateAdminFetch,selectAdminFetchCases,planAdminFetchCases};

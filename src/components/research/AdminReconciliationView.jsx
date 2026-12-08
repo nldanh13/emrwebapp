@@ -5,7 +5,7 @@ import { Btn, Spinner } from '../shared.jsx';
 import { inp } from './researchUi.jsx';
 import { saveBlob } from './researchFormat.js';
 import { useUnsavedChangesGuard } from '../../hooks/useTabActivity.js';
-import { researchInput, compareAdmin, reportCsv, unsupported, isoDay, decisionKey, canApplyAdmin } from './adminReconciliation.js';
+import { researchInput, compareAdmin, reportCsv, unsupported, isoDay, decisionKey, canApplyAdmin, planAdminMissing } from './adminReconciliation.js';
 import { reviewedWorkbook } from './adminReconciliationWorkbook.js';
 
 const MAX_FETCH=10;
@@ -25,6 +25,7 @@ export function AdminReconciliationView({ runId, visible, running=false }) {
  const [choices,setChoices]=useState({});
  const [decisions,setDecisions]=useState({});
  const [queued,setQueued]=useState([]);
+ const [rejected,setRejected]=useState([]);
  const [parts,setParts]=useState(PARTS.map(p=>p[0]));
  const [caseRow,setCaseRow]=useState(2);
  const [error,setError]=useState('');
@@ -37,10 +38,11 @@ export function AdminReconciliationView({ runId, visible, running=false }) {
  const guard=useRef(false);
  useUnsavedChangesGuard(Boolean(raw || report));
  const rows=useMemo(()=>report?compareAdmin(report.input,report.data.patients,report.data.encounters,report.data.surgeries,choices):[],[report,choices]);
+ const allPlan=useMemo(()=>report?planAdminMissing(report.input,rows,report.data.encounters,choices):{targets:[],blocked:[],manual:[]},[report,rows,choices]);
  const sourceStale=Boolean(report&&(needsRefresh||report.runId!==runId||running));
  const disabled=busy||sourceStale;
  useEffect(()=>{if(running&&report)setNeedsRefresh(true);},[running,report]);
- const resetReview=()=>{setChoices({});setDecisions({});setQueued([]);setPage(0);setCaseRow(2);};
+ const resetReview=()=>{setChoices({});setDecisions({});setQueued([]);setRejected([]);setPage(0);setCaseRow(2);};
  const compare=async()=>{
    if(guard.current||running)return;
    if(report&&Object.keys(decisions).length&&!window.confirm('Đối chiếu lại sẽ bỏ các quyết định duyệt trước. Tiếp tục?'))return;
@@ -89,17 +91,20 @@ export function AdminReconciliationView({ runId, visible, running=false }) {
    if(!validEncounter(selectedEncounter)||queued.length>=MAX_FETCH||queued.some(n=>getEncounter(n)?.patient_code===selectedEncounter.patient_code))return;
    setQueued(prev=>[...prev,caseRow]);
  };
- const fetchBatch=async()=>{
-   if(guard.current||disabled||!queued.length||!parts.length)return;
-   const targets=queued.map(n=>({patient_code:str(report.input.rows[n-2].patient_code),encounter_id:getEncounter(n)?.encounter_id||''}));
-   if(!window.confirm('Lấy lại '+targets.length+' đợt từ EMR ('+PARTS.filter(p=>parts.includes(p[0])).map(p=>p[1]).join(', ')+')? Kho sẽ được cập nhật và chuẩn hóa theo luồng hiện có; không sửa EMR.'))return;
-   guard.current=true;setBusy(true);setError('');setNotice('');setNeedsRefresh(true);
+ const fetchBatch=async(allMissing=false)=>{
+   const requestedParts=allMissing?PARTS.map(p=>p[0]):parts;
+   if(guard.current||disabled||!(allMissing?allPlan.targets.length:queued.length)||!requestedParts.length)return;
+   const targets=allMissing?allPlan.targets.map(({patient_code,encounter_id})=>({patient_code,encounter_id})):queued.map(n=>({patient_code:str(report.input.rows[n-2].patient_code),encounter_id:getEncounter(n)?.encounter_id||''}));
+   const excluded=allMissing?' '+allPlan.blocked.length+' dòng thiếu khóa và '+allPlan.manual.length+' dòng cần chọn ca sẽ không tự lấy.':'';
+   if(!window.confirm('Lấy lại '+targets.length+' đợt từ EMR ('+PARTS.filter(p=>requestedParts.includes(p[0])).map(p=>p[1]).join(', ')+')?'+excluded+' Máy chủ chạy tuần tự theo cơ chế hiện có; không sửa EMR.'))return;
+   guard.current=true;setBusy(true);setError('');setNotice('');setRejected([]);setNeedsRefresh(true);
    try{
      const access=await api.getResearchIdentifiedAccess();
      if(!access?.allowed)throw new Error('Không còn quyền truy cập định danh.');
-     const r=await api.collectResearchAdminReconciliation({runId,adminTargets:targets,parts,sourceVersion:report.data.source_version});
+     const r=await api.collectResearchAdminReconciliation({runId,adminTargets:targets,parts:requestedParts,sourceVersion:report.data.source_version,allMissing});
      if(r?.status!=='accepted'||r.run_id!==runId)throw new Error('Chưa xác nhận máy chủ nhận lô. Kiểm tra trạng thái tác vụ trước khi gửi lại.');
-     setNotice(r.message+' Chờ Thu thập và Chuẩn hóa kết thúc, rồi bấm Đối chiếu lại. Không tự gửi lại.');
+     setRejected((r.rejected||[]).map(x=>({row:allPlan.targets.find(t=>t.encounter_id===x.encounter_id)?.row,reason:x.reason})));
+     setNotice(r.message+(r.missing_count?' Có '+r.missing_count+' đợt bị loại trước khi gọi EMR.':'')+' Chờ Thu thập và Chuẩn hóa kết thúc, rồi bấm Đối chiếu lại. Không tự gửi lại.');
      setQueued([]);
    }catch(e){setError(String(e?.message||'Không rõ kết quả nhận lô. Kiểm tra tác vụ trên máy chủ trước khi thử lại.'));}
    finally{guard.current=false;setBusy(false);}
@@ -156,6 +161,14 @@ export function AdminReconciliationView({ runId, visible, running=false }) {
        </select></label>
        <p style={{fontSize:FS.xs}}>Chọn bằng chứng từ đợt/ca đúng, không chọn theo tên người bệnh hoặc đoán từ ngày mổ Excel. Ca chưa ghép chắc chắn không được chọn.</p>
        <h3 style={{fontSize:FS.md,margin:'12px 0 8px'}}>2. Lấy bổ sung từ EMR</h3>
+       <div style={{padding:10,border:'1px solid '+C.border2,borderRadius:6,marginBottom:10}}>
+         <b>{allPlan.targets.length} đợt còn thiếu có thể lấy · {allPlan.blocked.length} dòng cần xác minh đợt · {allPlan.manual.length} dòng cần chọn nguồn/ca</b>
+         <p style={{fontSize:FS.xs}}>Lấy toàn bộ nhóm đủ khóa bằng một tác vụ, tối đa 200 đợt, đủ ba nhóm hành chánh. Không mở EMR song song; không tự lấy lại ca chỉ sai khác hoặc ca thiếu khóa. Các ca không đủ căn cứ sẽ cần xử lý riêng.</p>
+         <Btn variant="primary" disabled={disabled||!allPlan.targets.length} onClick={()=>fetchBatch(true)} style={{minHeight:40}}>Lấy toàn bộ {allPlan.targets.length} đợt còn thiếu</Btn>
+         {!!allPlan.blocked.length&&<details><summary>Dòng chưa đủ căn cứ lấy bổ sung ({allPlan.blocked.length})</summary><p>{allPlan.blocked.join(', ')}</p></details>}
+         {!!allPlan.manual.length&&<details><summary>Dòng cần chọn nguồn hoặc ca mổ ({allPlan.manual.length})</summary><p>{allPlan.manual.join(', ')}</p></details>}
+         {!!rejected.length&&<details open><summary>Máy chủ loại {rejected.length} đợt vì nguồn chưa chắc chắn</summary>{rejected.map((r,i)=><p key={i}>Dòng {r.row??'—'}: {r.reason}</p>)}</details>}
+       </div>
        <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
          <Btn disabled={disabled||!validEncounter(selectedEncounter)||(!queued.includes(caseRow)&&queued.length>=MAX_FETCH)} onClick={toggleBatch}>{queued.includes(caseRow)?'Bỏ đợt khỏi lô':'Thêm đợt đang chọn'}</Btn>
          <Btn disabled={disabled} onClick={addBatch}>Chuẩn bị tối đa 10 đợt còn thiếu</Btn>
@@ -164,8 +177,8 @@ export function AdminReconciliationView({ runId, visible, running=false }) {
        <p><b>Lô đã chọn: {queued.length}/{MAX_FETCH} đợt</b></p>
        {queued.length>0&&<ul style={{margin:'4px 0',paddingLeft:22}}>{queued.map(n=><li key={n}>Dòng {n} · {str(report.input.rows[n-2].patient_code)} · {day(getEncounter(n)?.admission_date)} <button type="button" aria-label={'Bỏ dòng '+n+' khỏi lô'} disabled={disabled} onClick={()=>setQueued(old=>old.filter(x=>x!==n))}>Bỏ</button></li>)}</ul>}
        <div style={{display:'flex',gap:12,flexWrap:'wrap',margin:'8px 0'}}>{PARTS.map(([key,label])=><label key={key}><input type="checkbox" checked={parts.includes(key)} disabled={disabled} onChange={ev=>setParts(old=>ev.target.checked?[...old,key]:old.filter(p=>p!==key))}/> {label}</label>)}</div>
-       <Btn variant="primary" disabled={disabled||!queued.length||!parts.length} onClick={fetchBatch} style={{minHeight:40}}>Lấy bổ sung lô đã chọn</Btn>
-       <p style={{fontSize:FS.xs,color:C.text2}}>Chỉ đọc ba nhóm đã chọn, qua hàng đợi chung. Nếu dòng nguồn không khớp duy nhất, máy chủ từ chối cả lô. Lô nhận thành công không có nghĩa tất cả dữ liệu đã được lấy. Đối chiếu lại sau khi chuẩn hóa kết thúc.</p>
+       <Btn variant="primary" disabled={disabled||!queued.length||!parts.length} onClick={()=>fetchBatch(false)} style={{minHeight:40}}>Lấy bổ sung lô đã chọn</Btn>
+       <p style={{fontSize:FS.xs,color:C.text2}}>Chỉ đọc ba nhóm đã chọn, qua hàng đợi chung. Lô chọn tay bị từ chối nếu có dòng nguồn mơ hồ; chế độ toàn bộ bỏ riêng đợt chưa đủ căn cứ và báo số lượng. Lô nhận thành công không có nghĩa tất cả dữ liệu đã được lấy. Đối chiếu lại sau khi chuẩn hóa kết thúc.</p>
      </section>
      <h3 style={{fontSize:FS.md}}>3. Duyệt từng ô và xuất Excel</h3>
      {!!unsupportedCols.length&&<p style={{fontSize:FS.xs}}>Chưa đối chiếu tự động: {unsupportedCols.join(', ')}. Các biến khảo sát giữ nguyên. Nếu thay giới tính chữ, cần kiểm tra lại mã giới tính; thời gian nằm viện phải thống nhất quy ước nghiên cứu.</p>}
