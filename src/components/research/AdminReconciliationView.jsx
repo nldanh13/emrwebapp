@@ -5,7 +5,7 @@ import { Btn, Spinner } from '../shared.jsx';
 import { inp } from './researchUi.jsx';
 import { saveBlob } from './researchFormat.js';
 import { useUnsavedChangesGuard } from '../../hooks/useTabActivity.js';
-import { researchInput, compareAdmin, reportCsv, unsupported, isoDay, decisionKey, canApplyAdmin, planAdminMissing } from './adminReconciliation.js';
+import { researchInput, compareAdmin, reportCsv, unsupported, isoDay, decisionKey, canApplyAdmin, planAdminMissing, isCompletedAdminSurgery, isAdminFetchIssue } from './adminReconciliation.js';
 import { reviewedWorkbook } from './adminReconciliationWorkbook.js';
 
 const MAX_FETCH=10;
@@ -13,8 +13,7 @@ const PARTS=[['profile','Hồ sơ nền'],['discharge','Ra viện'],['surgery','
 const str=v=>String(v??'').trim();
 const day=v=>{const d=isoDay(v);return d?d.split('-').reverse().join('/'):str(v);};
 const validEncounter=e=>e?.encounter_id&&!e.encounter_id.startsWith('enc_unresolved_');
-const eligibleSurgery=s=>s?.surgery_id&&s.encounter_match_status==='matched'&&/^(1|true)$/.test(str(s.is_within_encounter).toLowerCase());
-const issueForFetch=r=>r.status==='Thiếu nguồn kho'||(r.status==='Cần kiểm tra đợt/nguồn'&&!r.note.includes('nhiều PT/TT'));
+const eligibleSurgery=s=>Boolean(s?.surgery_id&&isCompletedAdminSurgery(s));
 function defaultEncounter(row,encounters){
  const list=encounters.filter(e=>e.patient_code===str(row.patient_code)&&isoDay(row.ngay_nhap_vien)&&isoDay(e.admission_date)===isoDay(row.ngay_nhap_vien));
  return list.length===1?list[0]:null;
@@ -79,7 +78,7 @@ export function AdminReconciliationView({ runId, visible, running=false }) {
  };
  const addBatch=()=>{
    const seen=new Set(),next=[];
-   for(const n of [...queued,...new Set(rows.filter(issueForFetch).map(r=>r.row))]){
+   for(const n of [...queued,...new Set(rows.filter(isAdminFetchIssue).map(r=>r.row))]){
      const e=getEncounter(n);if(!validEncounter(e)||seen.has(e.patient_code))continue;
      seen.add(e.patient_code);next.push(n);if(next.length===MAX_FETCH)break;
    }
@@ -159,7 +158,7 @@ export function AdminReconciliationView({ runId, visible, running=false }) {
          <option value="">Chỉ tự ghép nếu có đúng một ca hợp lệ</option>
          {surgeryList.map((s,i)=><option key={s.surgery_id+'|'+i} value={s.surgery_id}>{day(s.surgery_datetime||s.surgery_date)} · {s.surgery_name||s.surgery_method||'PT/TT'} · {s.anesthesia_method||'chưa có vô cảm'}</option>)}
        </select></label>
-       <p style={{fontSize:FS.xs}}>Chọn bằng chứng từ đợt/ca đúng, không chọn theo tên người bệnh hoặc đoán từ ngày mổ Excel. Ca chưa ghép chắc chắn không được chọn.</p>
+       <p style={{fontSize:FS.xs}}>Chọn bằng chứng từ đợt/ca đúng, không chọn theo tên người bệnh hoặc đoán từ ngày mổ Excel. Chỉ chọn ca Hoàn tất đã ghép chắc chắn; loại bản ghi Không mổ, không tự chọn trạng thái chưa rõ.</p>
        <h3 style={{fontSize:FS.md,margin:'12px 0 8px'}}>2. Lấy bổ sung từ EMR</h3>
        <div style={{padding:10,border:'1px solid '+C.border2,borderRadius:6,marginBottom:10}}>
          <b>{allPlan.targets.length} đợt còn thiếu có thể lấy · {allPlan.blocked.length} dòng cần xác minh đợt · {allPlan.manual.length} dòng cần chọn nguồn/ca</b>

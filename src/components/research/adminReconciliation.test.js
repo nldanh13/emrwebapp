@@ -3,7 +3,7 @@ import { readGrid,researchInput,isoDay,compareAdmin,reportCsv,adminReviewed,deci
 const input=researchInput('patient_code\tngay_nhap_vien\tngay_sinh\tcan_nang\tngay_pt_thuc\nFAKE001\t12/05/2026\t01/01/1980\t65\t14/05/2026');
 const p=[{patient_code:'FAKE001',birth_date:'1980-01-01'}];
 const e={patient_code:'FAKE001',encounter_id:'fake_enc',admission_date:'2026-05-12 08:30',needs_manual_review:'',admission_weight_kg:'67'};
-const s={patient_code:'FAKE001',encounter_id:'fake_enc',encounter_match_status:'matched',is_within_encounter:'1',surgery_date:'2026-05-15'};
+const s={status:'Hoàn tất',patient_code:'FAKE001',encounter_id:'fake_enc',encounter_match_status:'matched',is_within_encounter:'1',surgery_date:'2026-05-15'};
 const result=(rows,col)=>rows.find(r=>r.column===col);
 describe('đối chiếu hành chánh',()=>{
  it('đọc CSV/TSV có dấu phân cách và xuống dòng trong ô',()=>{
@@ -90,4 +90,30 @@ it('lập danh sách toàn bộ ca thiếu, không chọn ca chỉ sai khác ho�
  const plan=planAdminMissing(data,rows,enc);
  expect(plan.targets.map(t=>t.patient_code)).toEqual(['F1']);
  expect(plan.blocked).toEqual([4,5]);
+});
+
+describe('chỉ đối chiếu phẫu thuật thực tế đã hoàn tất',()=>{
+ it('không để bản ghi Không mổ làm mơ hồ một ca Hoàn tất',()=>{
+   const done={...s,surgery_id:'done'},cancelled={...s,surgery_id:'cancel',status:'Không mổ',surgery_date:'2026-05-14'};
+   const r=compareAdmin(input,p,[e],[done,cancelled]);
+   expect(result(r,'ngay_pt_thuc').next).toBe(done.surgery_date);
+   expect(result(r,'ngay_pt_thuc').surgery_id).toBe('done');
+   const chosen=compareAdmin(input,p,[e],[done,cancelled],{2:{encounter_id:e.encounter_id,surgery_id:'cancel'}});
+   expect(result(chosen,'ngay_pt_thuc').status).toBe('Cần kiểm tra đợt/nguồn');
+   expect(result(chosen,'ngay_pt_thuc').next).toBe('');
+ });
+ it('không tự xác nhận hoặc tự lấy lại chỉ vì Không mổ/trạng thái chưa rõ',()=>{
+   const only=researchInput('patient_code\tngay_nhap_vien\tngay_pt_thuc\nFAKE001\t12/05/2026\t14/05/2026');
+   for(const status of ['Không mổ','','Chờ hoàn tất']){
+     const r=compareAdmin(only,p,[e],[{...s,status}]);
+     expect(result(r,'ngay_pt_thuc').status).toBe('Cần kiểm tra đợt/nguồn');
+     expect(result(r,'ngay_pt_thuc').next).toBe('');
+     expect(planAdminMissing(only,r,[e]).targets).toHaveLength(0);
+   }
+ });
+ it('không tự chọn nếu còn một ca khác chưa xác định trạng thái',()=>{
+   const r=compareAdmin(input,p,[e],[{...s,surgery_id:'done'},{...s,surgery_id:'unknown',status:''}]);
+   expect(result(r,'ngay_pt_thuc').status).toBe('Cần kiểm tra đợt/nguồn');
+   expect(result(r,'ngay_pt_thuc').next).toBe('');
+ });
 });
