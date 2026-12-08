@@ -37,7 +37,7 @@ const { appendResearchRunLog } = require('../research/case_trace');
 const { readJsonSafe } = require('../utils/file');
 const { beginResearchTask, updateResearchTask, finishResearchTask } = require('../research/progress_snapshot');
 const { RESEARCH_SCOPE_LOCKS, researchScopeKey, researchResponseShouldRedact } = require('../research/research_http');
-const { validateAdminFetch, selectAdminFetchCases, readAdminSources } = require('../research/admin_reconciliation');
+const { validateAdminFetch, selectAdminFetchCases, planAdminFetchCases, readAdminSources } = require('../research/admin_reconciliation');
 const {buildPipelineInfo}=require('../research/pipeline_info');
 const {getFeature}=require('../services/feature_registry');
 
@@ -222,8 +222,9 @@ async function handleBatch(req, res, studyIdParam = '', adminOnly = false) {
     }
     const adminSource=admin?readAdminSources(sc.runDir,new Set(admin.codes)):null;
     if(admin&&adminSource.source_version!==req.body.sourceVersion)return res.status(409).json({status:'error',message:'Nguồn đã đổi. Hãy đối chiếu lại trước khi lấy bổ sung.'});
-    const cases = admin ? selectAdminFetchCases(admin.targets,adminSource.encounters,sc.sourceRows,sc.runId) : [];
-    let missingCount = 0;
+    const plan=admin?.allMissing?planAdminFetchCases(admin.targets,adminSource.encounters,sc.sourceRows,sc.runId):null;
+    const cases = plan?plan.cases:admin ? selectAdminFetchCases(admin.targets,adminSource.encounters,sc.sourceRows,sc.runId) : [];
+    let missingCount = plan?.rejected.length||0;
     for (const code of admin ? [] : patientCodes) {
       const rows = rowsByCode.get(code) || [];
       if (!rows.length) {
@@ -231,6 +232,10 @@ async function handleBatch(req, res, studyIdParam = '', adminOnly = false) {
         continue;
       }
       cases.push({ code, rows });
+    }
+    if (!cases.length && plan) {
+      res.status(409).json({status:'error',message:'Không có đợt đủ căn cứ lấy bổ sung. Cần quét hoặc xác minh dòng nguồn.',rejected:plan.rejected});
+      return true;
     }
     if (!cases.length) {
       res.status(404).json({
@@ -280,11 +285,14 @@ async function handleBatch(req, res, studyIdParam = '', adminOnly = false) {
       requested_count: patientCodes.length,
       accepted_count: cases.length,
       missing_count: missingCount,
+      ...(plan?{rejected:plan.rejected}:{}),
     });
 
     const queued = enqueueHeavy(ctx.sid, async () => {
       let completed = 0;
       let failed = 0;
+      let attention = 0;
+      let pending = 0;
       let cancelled = false;
       const report = (message) => updateResearchTask(sc.runDir, task.id, { status: 'running', message, total: cases.length, completed, failed });
 
@@ -305,7 +313,7 @@ async function handleBatch(req, res, studyIdParam = '', adminOnly = false) {
             const finished = keysByCase.filter(keys => keys.every(k => String(hp[k]?.finished_at || '') >= startedIso)).length;
             extra = ` — ${finished}/${cases.length} ca`;
           }
-          report(`Cả lô ${cases.length} ca: ${step}${extra} (đăng nhập EMR một lần cho cả lô, không đăng nhập lại từng ca).`);
+          report(admin?`Lấy hành chánh ${cases.length} đợt: ${step}${extra} (qua các lô tuần tự của worker).`:`Cả lô ${cases.length} ca: ${step}${extra} (đăng nhập EMR một lần cho cả lô, không đăng nhập lại từng ca).`);
         };
         const ticker = setInterval(tick, 5000);
         let outcome;
@@ -321,6 +329,13 @@ async function handleBatch(req, res, studyIdParam = '', adminOnly = false) {
         const hcProgress = readJsonSafe(path.join(sc.runDir, 'hchanh_auto_progress.json'), {}) || {};
         for (const [index, c] of cases.entries()) {
           const errors = caseErrorsForBatch({ rows: c.rows, hcProgress, results: outcome?.results || {}, runId: sc.runId });
+          if(admin){
+            const fresh=c.rows.map(row=>hcProgress[researchHchanhMeta(row,sc.runId).source_key]);
+            if(fresh.some(p=>!p||String(p.finished_at||'')<startedIso||!['done','partial','error'].includes(p.status))){pending++;continue;}
+            if(fresh.some(p=>p.status==='error')){failed++;continue;}
+            if(fresh.some(p=>p.status==='partial')){attention++;continue;}
+            completed++;continue;
+          }
           if (errors.length) {
             failed += 1;
             if (admin) appendResearchRunLog(sc.runDir, `[${new Date().toLocaleString('vi-VN')}] Lấy bổ sung đợt ${index + 1}/${cases.length}: có lỗi; xem trạng thái thu thập được phân quyền.`);
@@ -332,7 +347,7 @@ async function handleBatch(req, res, studyIdParam = '', adminOnly = false) {
 
         // Chuẩn hóa một lần sau cả lô (kể cả khi dừng giữa chừng), xếp hàng chạy nền ở tiến trình
         // riêng: không chặn máy chủ và không giữ khóa Thu thập.
-        if (completed > 0 || failed > 0) {
+        if (completed > 0 || failed > 0 || attention > 0) {
           syncCollectionLedger(sc.runDir, sc.sourceRows);
           scheduleNormalizeAfterCollection({
             runDir: sc.runDir, runId: sc.runId, isArchive: sc.isArchive, study: sc.study, sourceRows: sc.sourceRows,
@@ -349,17 +364,18 @@ async function handleBatch(req, res, studyIdParam = '', adminOnly = false) {
         if (sc.isArchive) updateArchive({ ...metaPatch, active_run_id: '', active_mode: '', ...(cancelled ? { stopped_at: nowIso() } : {}) });
         else updateStudy(sc.scope, metaPatch);
 
-        const message = cancelled
+        const message = admin ? `Đã ${cancelled?'dừng':'kết thúc'} lấy ${cases.length} đợt: ${completed} có kết quả, ${attention} còn thiếu, ${failed} lỗi, ${pending} chưa xong, ${missingCount} bị loại trước khi lấy. Đối chiếu lại sau chuẩn hóa; chưa xác nhận đủ dữ liệu.` : cancelled
           ? `Đã dừng: hoàn tất ${completed}/${cases.length} ca, lỗi ${failed}. Phần đã lấy được vẫn được giữ.`
           : `Xong: hoàn tất ${completed}/${cases.length} ca, lỗi ${failed}${missingCount ? `, ${missingCount} mã không có trong danh sách đã quét` : ''}${failed ? ' (chi tiết lỗi từng ca trong Xem log chạy)' : ''}. Chuẩn hóa đang chạy nền.`;
-        const finalStatus = cancelled ? 'cancelled' : (completed === 0 && failed > 0 ? 'error' : 'done');
+        const finalStatus = cancelled ? 'cancelled' : (completed === 0 && (failed > 0 || (admin&&pending===cases.length)) && !attention ? 'error' : 'done');
         finishResearchTask(sc.runDir, task.id, finalStatus, {
           message,
-          current: Math.min(completed + failed, cases.length),
+          current: Math.min(completed + failed + attention, cases.length),
           total: cases.length,
           completed,
           failed,
           missing: missingCount,
+          ...(admin?{attention,pending}:{}),
         });
         return { cancelled, completed, failed, missing: missingCount };
       } catch (err) {

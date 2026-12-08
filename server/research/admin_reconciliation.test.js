@@ -75,3 +75,23 @@ describe('chọn đợt lấy bổ sung',()=>{
    expect(()=>validateAdminFetch({adminTargets:[{...targets[0],encounter_id:'enc_unresolved_fake'}],parts:['profile']})).toThrow();
  });
 });
+
+describe('lấy toàn bộ đợt thiếu',()=>{
+ it('chỉ mở rộng tổng số đợt theo yêu cầu rõ, tối đa 200, không nới nhóm hoặc khóa',()=>{
+   const {validateAdminFetch}=require('./admin_reconciliation');
+   const targets=Array.from({length:200},(_,i)=>({patient_code:'F'+i,encounter_id:'enc_f'+i}));
+   expect(()=>validateAdminFetch({adminTargets:targets,parts:['profile']})).toThrow();
+   expect(validateAdminFetch({adminTargets:targets,parts:['profile'],allMissing:true}).targets).toHaveLength(200);
+   expect(()=>validateAdminFetch({adminTargets:[...targets,{patient_code:'F200',encounter_id:'enc_f200'}],parts:['profile'],allMissing:true})).toThrow();
+   expect(()=>validateAdminFetch({adminTargets:targets,parts:['xn'],allMissing:true})).toThrow();
+ });
+ it('bỏ riêng nguồn mơ hồ, không mở rộng sang đợt khác',()=>{
+   const {planAdminFetchCases}=require('./admin_reconciliation');
+   const targets=[{patient_code:'FAKE1',encounter_id:'enc_1'},{patient_code:'FAKE2',encounter_id:'enc_2'}];
+   const es=targets.map(t=>({...t,admission_date:'2026-05-12 08:00'}));
+   const raw={'Mã BN':'FAKE1',encounter_id:'enc_1','Ngày vào viện':'08:00 12/05/2026'};
+   const r=planAdminFetchCases(targets,es,[raw],'fake');
+   expect(r.cases.map(c=>c.code)).toEqual(['FAKE1']);
+   expect(r.rejected.map(c=>c.encounter_id)).toEqual(['enc_2']);
+ });
+});
