@@ -140,7 +140,9 @@ for (const id of ['lblMaBN','lblMaBn','lblMaBenhNhan','lblMaYT','lblMaYTe','txtM
 const label = /^(?:Mã BN|Mã bệnh nhân|Mã người bệnh|Mã YT|Mã y tế)\s*[:：]?\s*$/i;
 const inline = /^(?:Mã BN|Mã bệnh nhân|Mã người bệnh|Mã YT|Mã y tế)\s*[:：]\s*([A-Za-z0-9._-]+)$/i;
 for (const e of document.querySelectorAll('label,span,strong,b,td,dt,div')) {
-  if (!visible(e) || e.closest('#tblNoiTru') || e.children.length > 1) continue;
+  // Chỉ xét nhãn ngắn, tránh đọc layout toàn bộ bảng y lệnh lớn mỗi giây.
+  const raw = clean(e.textContent);
+  if (!raw || raw.length > 90 || e.children.length > 1 || e.closest('#tblNoiTru,#tblYLenh,#tbodyylenh,.vertical-timeline-block') || !visible(e)) continue;
   const text = clean(e.innerText);
   if (!text || text.length > 90) continue;
   const m = text.match(inline);
@@ -157,8 +159,8 @@ const empty = !!orderBox && Array.from(orderBox.querySelectorAll('td,.dataTables
 const busy = document.readyState === 'loading' || !!(window.jQuery && window.jQuery.active > 0) ||
   Array.from(document.querySelectorAll('[aria-busy="true"],.dataTables_processing,.blockUI,.loading,.loading-mask,.spinner,.spinner-border')).some(visible) ||
   (!!orderBox && /đang tải|vui lòng đợi|loading/i.test(clean(orderBox.innerText)));
-const menu = document.querySelector('#divMenuContent,#showDsYLenh,#btnLSYLenh,#litabLichSuXN');
-return {ids:Array.from(ids), busy, menu:visible(menu), list:visible(document.getElementById('tblNoiTru')),
+const menu = Array.from(document.querySelectorAll('#divMenuContent,#showDsYLenh,#btnLSYLenh,#litabLichSuXN')).some(visible);
+return {ids:Array.from(ids), busy, menu, list:visible(document.getElementById('tblNoiTru')),
         login:/login\.aspx/i.test(location.pathname), rows:rows.length, empty};
 """
 
@@ -1792,6 +1794,9 @@ class AutoWorker:
         ]
         # Tìm nút trong DOM đã tải, chỉ click một lần. Nếu timeout, chờ kết quả
         # của chính click đó, không thử nút khác và không reload.
+        # Xác minh lại trước khi lấy WebElement, tránh giữ nút cũ trong lúc AJAX đổi DOM.
+        if _wait_patient_detail_ready(self.driver, code) != "ready":
+            return False
         target = None
         for by, value in candidates:
             for el in self.driver.find_elements(by, value):
@@ -1802,9 +1807,6 @@ class AutoWorker:
                 break
         if target is None:
             print("LOG: Không tìm thấy tab Y lệnh.")
-            return False
-        # Xác minh lại hồ sơ trước khi click (có thể vừa đọc Ra Khoa).
-        if _wait_patient_detail_ready(self.driver, code) != "ready":
             return False
         try:
             self.driver.execute_script("arguments[0].click();", target)
